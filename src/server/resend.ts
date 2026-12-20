@@ -3,8 +3,26 @@ import { Resend } from 'resend';
 import { escapeHtml, isSafeHttpUrl } from '../lib/sanitize.ts';
 import { formatDatePtBr } from '../lib/format.ts';
 
+const EPHEMERAL_IP_SECRET = crypto.randomBytes(32).toString('hex');
+
 export function hashToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+export function assertProductionHmacSecret(): string {
+  const configured = process.env['CONSENT_IP_HMAC_SECRET']?.trim() || '';
+  if (configured.length >= 32) return configured;
+  if (process.env['NODE_ENV'] === 'production') {
+    throw new Error(
+      'CONSENT_IP_HMAC_SECRET é obrigatório em produção e deve ter pelo menos 32 caracteres persistentes.',
+    );
+  }
+  return configured || EPHEMERAL_IP_SECRET;
+}
+
+export function hmacIpHash(ip: string): string {
+  const secret = assertProductionHmacSecret();
+  return crypto.createHmac('sha256', secret).update(ip).digest('hex');
 }
 
 export function generateOpaqueToken(): string {
@@ -299,6 +317,48 @@ export async function dispatchResendBroadcast(params: {
       broadcastId: null,
       pendingConfig: false,
       error: err instanceof Error ? err.message : 'Erro ao disparar broadcast no Resend.',
+    };
+  }
+}
+
+export async function reconcileBroadcastStatus(params: {
+  broadcastId?: string | null;
+  expectedName: string;
+}): Promise<{ state: 'sent' | 'queued' | 'not_found' | 'unknown'; broadcastId: string | null; error?: string }> {
+  const resend = getResendClient();
+  if (!resend) {
+    return { state: 'unknown', broadcastId: params.broadcastId ?? null, error: 'Resend não configurado.' };
+  }
+
+  try {
+    if (params.broadcastId) {
+      const detail = await resend.broadcasts.get(params.broadcastId);
+      if (detail.data) {
+        const status = String(detail.data.status || '').toLowerCase();
+        if (status === 'sent') return { state: 'sent', broadcastId: detail.data.id };
+        if (status === 'queued' || status === 'scheduled') return { state: 'queued', broadcastId: detail.data.id };
+        return { state: 'not_found', broadcastId: detail.data.id };
+      }
+    }
+
+    const listRes = await resend.broadcasts.list();
+    if (listRes.error || !listRes.data) {
+      return { state: 'unknown', broadcastId: params.broadcastId ?? null, error: listRes.error?.message };
+    }
+    const items = (Array.isArray(listRes.data) ? listRes.data : (listRes.data as { data?: Array<{ id?: string; name?: string; status?: string }> }).data) || [];
+    const match = items.find((b) => b.name === params.expectedName);
+    if (!match || !match.id) {
+      return { state: 'not_found', broadcastId: null };
+    }
+    const status = String(match.status || '').toLowerCase();
+    if (status === 'sent') return { state: 'sent', broadcastId: match.id };
+    if (status === 'queued' || status === 'scheduled') return { state: 'queued', broadcastId: match.id };
+    return { state: 'not_found', broadcastId: match.id };
+  } catch (err) {
+    return {
+      state: 'unknown',
+      broadcastId: params.broadcastId ?? null,
+      error: err instanceof Error ? err.message : 'Falha ao reconciliar com o Resend.',
     };
   }
 }

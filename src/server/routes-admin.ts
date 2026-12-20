@@ -2,7 +2,7 @@ import { Router, type Response } from 'express';
 import { z } from 'zod';
 import multer from 'multer';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
-import { requireAdmin, type AuthRequest } from '../middleware/auth.ts';
+import { requireAdmin, requireOwner, type AuthRequest } from '../middleware/auth.ts';
 import { db } from '../db/index.ts';
 import {
   adminAuditLogs,
@@ -24,7 +24,7 @@ import {
   tags,
 } from '../db/schema.ts';
 import { ensureSeeded } from '../db/seed.ts';
-import { sanitizeEditorialHtml } from '../lib/sanitize.ts';
+import { isSafeHttpUrl, sanitizeEditorialHtml } from '../lib/sanitize.ts';
 import {
   countWordsFromHtml,
   dateToSaoPauloYmd,
@@ -42,7 +42,7 @@ import {
   sendTestNewsletterEmail,
   syncContactToResend,
 } from './resend.ts';
-import { dispatchNewsletterForStudy, runScheduledJobs } from './scheduler.ts';
+import { countPendingUnsubscribeSyncs, dispatchNewsletterForStudy, enqueueResendSyncJob, runScheduledJobs } from './scheduler.ts';
 import { studyToMarkdownExport, subscribersToCsv } from './export.ts';
 
 export const adminRouter = Router();
@@ -54,10 +54,25 @@ const upload = multer({
   limits: { fileSize: MAX_UPLOAD_BYTES },
 });
 
+function parsePositiveId(raw: unknown): number | null {
+  const s = String(raw ?? '').trim();
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+const optionalSafeUrlSchema = z
+  .string()
+  .trim()
+  .max(800)
+  .refine((v) => !v || isSafeHttpUrl(v), { message: 'Endereço de URL inválido. Use http://, https:// ou caminho interno.' })
+  .optional()
+  .default('');
+
 const hymnSchema = z.object({
   title: z.string().trim().max(200),
   artist: z.string().trim().max(160).optional().default(''),
-  url: z.string().trim().max(500),
+  url: z.string().trim().max(500).refine((v) => isSafeHttpUrl(v), { message: 'Link de louvor inválido. Use http:// ou https://.' }),
   platform: z.string().trim().max(60).optional().default('Link'),
 });
 
@@ -68,9 +83,9 @@ const studyInputSchema = z.object({
   excerpt: z.string().trim().max(1200).optional().default(''),
   slug: z.string().trim().max(140).optional().default(''),
   authorName: z.string().trim().max(140).optional().default('Raízes na Palavra'),
-  coverImageUrl: z.string().trim().max(800).optional().default(''),
+  coverImageUrl: optionalSafeUrlSchema,
   coverImageAlt: z.string().trim().max(300).optional().default(''),
-  ogImageUrl: z.string().trim().max(800).optional().default(''),
+  ogImageUrl: optionalSafeUrlSchema,
   bookId: z.number().int().positive().nullable().optional(),
   chapters: z.array(z.number().int().min(1).max(150)).optional().default([]),
   bibleReference: z.string().trim().max(160).optional().default(''),
@@ -78,7 +93,7 @@ const studyInputSchema = z.object({
   contentHtml: z.string().optional().default(''),
   contentJson: z.string().optional().default('{}'),
   truthOfTheDay: z.string().trim().max(600).optional().default(''),
-  reflectionImageUrl: z.string().trim().max(800).optional().default(''),
+  reflectionImageUrl: optionalSafeUrlSchema,
   reflectionImageAlt: z.string().trim().max(300).optional().default(''),
   hymns: z.array(hymnSchema).optional().default([]),
   seoTitle: z.string().trim().max(180).optional().default(''),
@@ -159,6 +174,7 @@ adminRouter.get('/dashboard', async (_req: AuthRequest, res: Response) => {
       recentNewsletters,
       recentRuns,
       openLgpd,
+      pendingUnsubSyncs,
     ] = await Promise.all([
       db.select({ c: sql<number>`count(*)::int` }).from(studies).where(and(eq(studies.status, 'publicado'), isNull(studies.deletedAt))),
       db.select({ c: sql<number>`count(*)::int` }).from(studies).where(and(eq(studies.status, 'rascunho'), isNull(studies.deletedAt))),
@@ -183,6 +199,7 @@ adminRouter.get('/dashboard', async (_req: AuthRequest, res: Response) => {
       db.select().from(newsletters).orderBy(desc(newsletters.createdAt)).limit(6),
       db.select().from(schedulerRuns).orderBy(desc(schedulerRuns.startedAt)).limit(5),
       db.select({ c: sql<number>`count(*)::int` }).from(dataRequests).where(eq(dataRequests.status, 'aberta')),
+      countPendingUnsubscribeSyncs(),
     ]);
 
     res.json({
@@ -196,6 +213,7 @@ adminRouter.get('/dashboard', async (_req: AuthRequest, res: Response) => {
         newSubscribers30d: Number(newSubCount[0]?.c || 0),
         totalViews: Number(viewsSum[0]?.total || 0),
         openLgpdRequests: Number(openLgpd[0]?.c || 0),
+        pendingUnsubscribeSyncs: pendingUnsubSyncs,
       },
       topStudies,
       upcomingScheduled: upcoming,
@@ -311,6 +329,10 @@ adminRouter.post('/studies', async (req: AuthRequest, res: Response) => {
   }
 
   const data = parsed.data;
+  if ((data.triggerNewsletterNow || data.sendNewsletterOnPublish) && req.adminRecord!.role !== 'owner') {
+    res.status(403).json({ error: 'Apenas o proprietário (owner) pode disparar ou agendar o envio de newsletters.' });
+    return;
+  }
   const cleanHtml = sanitizeEditorialHtml(data.contentHtml);
   const words = countWordsFromHtml(cleanHtml);
   const readingTime = data.readingTimeMinutes || estimateReadingTimeMinutes(words);
@@ -394,6 +416,14 @@ adminRouter.post('/studies', async (req: AuthRequest, res: Response) => {
         createdByEmail: req.adminRecord!.email,
         appUrl,
       });
+      await logAdminAction({
+        adminId: req.adminRecord!.id,
+        adminEmail: req.adminRecord!.email,
+        action: 'newsletter.send_on_publish',
+        entityType: 'newsletter',
+        entityId: newsletterResult.newsletterId,
+        details: { studyId: inserted.id, ok: newsletterResult.ok, blockedPendingUnsubscribe: newsletterResult.blockedPendingUnsubscribe },
+      });
     }
 
     res.status(201).json({ study: inserted, newsletterResult });
@@ -424,6 +454,13 @@ adminRouter.put('/studies/:id', async (req: AuthRequest, res: Response) => {
     }
 
     const data = parsed.data;
+    const enablingNewsletter =
+      (data.triggerNewsletterNow && existing.status !== 'publicado') ||
+      (data.sendNewsletterOnPublish && !existing.sendNewsletterOnPublish);
+    if (enablingNewsletter && req.adminRecord!.role !== 'owner') {
+      res.status(403).json({ error: 'Apenas o proprietário (owner) pode disparar ou agendar o envio de newsletters.' });
+      return;
+    }
     const cleanHtml = sanitizeEditorialHtml(data.contentHtml);
     const words = countWordsFromHtml(cleanHtml);
     const readingTime = data.readingTimeMinutes || estimateReadingTimeMinutes(words);
@@ -521,6 +558,14 @@ adminRouter.put('/studies/:id', async (req: AuthRequest, res: Response) => {
         createdByEmail: req.adminRecord!.email,
         appUrl,
       });
+      await logAdminAction({
+        adminId: req.adminRecord!.id,
+        adminEmail: req.adminRecord!.email,
+        action: 'newsletter.send_on_publish',
+        entityType: 'newsletter',
+        entityId: newsletterResult.newsletterId,
+        details: { studyId: updated.id, ok: newsletterResult.ok, blockedPendingUnsubscribe: newsletterResult.blockedPendingUnsubscribe },
+      });
     }
 
     res.json({ study: updated, newsletterResult });
@@ -612,6 +657,10 @@ adminRouter.delete('/studies/:id', async (req: AuthRequest, res: Response) => {
     }
 
     if (permanent) {
+      if (req.adminRecord!.role !== 'owner') {
+        res.status(403).json({ error: 'A exclusão definitiva de estudos é restrita ao proprietário (owner).' });
+        return;
+      }
       await db.delete(studies).where(eq(studies.id, id));
       await logAdminAction({
         adminId: req.adminRecord!.id,
@@ -666,7 +715,11 @@ adminRouter.post('/studies/:id/restore', async (req: AuthRequest, res: Response)
 
 // Revisions
 adminRouter.get('/studies/:id/revisions', async (req: AuthRequest, res: Response) => {
-  const id = parseInt(String(req.params.id), 10);
+  const id = parsePositiveId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'ID inválido.' });
+    return;
+  }
   const rows = await db
     .select()
     .from(studyRevisions)
@@ -677,8 +730,12 @@ adminRouter.get('/studies/:id/revisions', async (req: AuthRequest, res: Response
 });
 
 adminRouter.post('/studies/:id/revisions/:revId/restore', async (req: AuthRequest, res: Response) => {
-  const id = parseInt(String(req.params.id), 10);
-  const revId = parseInt(String(req.params.revId), 10);
+  const id = parsePositiveId(req.params.id);
+  const revId = parsePositiveId(req.params.revId);
+  if (!id || !revId) {
+    res.status(400).json({ error: 'ID inválido.' });
+    return;
+  }
   try {
     const [rev] = await db
       .select()
@@ -723,7 +780,11 @@ adminRouter.post('/studies/:id/revisions/:revId/restore', async (req: AuthReques
 
 // Export individual study (Markdown / JSON — export-only for backup & portability!)
 adminRouter.get('/studies/:id/export/md', async (req: AuthRequest, res: Response) => {
-  const id = parseInt(String(req.params.id), 10);
+  const id = parsePositiveId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'ID inválido.' });
+    return;
+  }
   const [study] = await db.select().from(studies).where(eq(studies.id, id)).limit(1);
   if (!study) {
     res.status(404).json({ error: 'Estudo não encontrado.' });
@@ -736,13 +797,18 @@ adminRouter.get('/studies/:id/export/md', async (req: AuthRequest, res: Response
     .where(eq(studyTags.studyId, id));
 
   const md = studyToMarkdownExport({ ...study, tags: tagLinks.map((t) => t.name) });
+  const safeName = slugify(study.slug) || `estudo-${study.id}`;
   res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="${study.slug}.md"`);
+  res.setHeader('Content-Disposition', `attachment; filename="${safeName}.md"`);
   res.send(md);
 });
 
 adminRouter.get('/studies/:id/export/json', async (req: AuthRequest, res: Response) => {
-  const id = parseInt(String(req.params.id), 10);
+  const id = parsePositiveId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'ID inválido.' });
+    return;
+  }
   const [study] = await db.select().from(studies).where(eq(studies.id, id)).limit(1);
   if (!study) {
     res.status(404).json({ error: 'Estudo não encontrado.' });
@@ -753,8 +819,9 @@ adminRouter.get('/studies/:id/export/json', async (req: AuthRequest, res: Respon
     db.select({ name: tags.name }).from(studyTags).innerJoin(tags, eq(studyTags.tagId, tags.id)).where(eq(studyTags.studyId, id)),
   ]);
 
+  const safeName = slugify(study.slug) || `estudo-${study.id}`;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="${study.slug}.json"`);
+  res.setHeader('Content-Disposition', `attachment; filename="${safeName}.json"`);
   res.send(
     JSON.stringify(
       {
@@ -772,8 +839,8 @@ adminRouter.get('/studies/:id/export/json', async (req: AuthRequest, res: Respon
   );
 });
 
-// Full archive export
-adminRouter.get('/export/archive.json', async (req: AuthRequest, res: Response) => {
+// Full archive export (owner-only)
+adminRouter.get('/export/archive.json', requireOwner, async (req: AuthRequest, res: Response) => {
   try {
     const [allStudies, allChaps, allTags, allStudyTags, allCats, allTemplates, allMedia, allSettings] = await Promise.all([
       db.select().from(studies).orderBy(asc(studies.id)),
@@ -863,8 +930,22 @@ adminRouter.post('/templates', async (req: AuthRequest, res: Response) => {
 });
 
 adminRouter.delete('/templates/:id', async (req: AuthRequest, res: Response) => {
-  const id = parseInt(String(req.params.id), 10);
-  await db.delete(studyTemplates).where(eq(studyTemplates.id, id));
+  const id = parsePositiveId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'ID inválido.' });
+    return;
+  }
+  const [deleted] = await db.delete(studyTemplates).where(eq(studyTemplates.id, id)).returning();
+  if (deleted) {
+    await logAdminAction({
+      adminId: req.adminRecord!.id,
+      adminEmail: req.adminRecord!.email,
+      action: 'template.delete',
+      entityType: 'template',
+      entityId: id,
+      details: { name: deleted.name },
+    });
+  }
   res.json({ ok: true });
 });
 
@@ -886,6 +967,16 @@ adminRouter.post('/categories', async (req: AuthRequest, res: Response) => {
     .values({ name, slug, description: String(req.body?.description || '') })
     .onConflictDoNothing({ target: categories.slug })
     .returning();
+  if (cat) {
+    await logAdminAction({
+      adminId: req.adminRecord!.id,
+      adminEmail: req.adminRecord!.email,
+      action: 'category.create',
+      entityType: 'category',
+      entityId: cat.id,
+      details: { name: cat.name, slug: cat.slug },
+    });
+  }
   res.status(201).json({ category: cat });
 });
 
@@ -954,12 +1045,18 @@ adminRouter.post('/media/upload', upload.single('file'), async (req: AuthRequest
     });
   } catch (err) {
     console.error('Media upload error:', err);
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao processar imagem.' });
+    const msg = err instanceof Error ? err.message : 'Erro ao processar imagem.';
+    const status = msg.includes('Armazenamento permanente não configurado') ? 503 : 400;
+    res.status(status).json({ error: msg });
   }
 });
 
 adminRouter.patch('/media/:id', async (req: AuthRequest, res: Response) => {
-  const id = parseInt(String(req.params.id), 10);
+  const id = parsePositiveId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'ID inválido.' });
+    return;
+  }
   const altText = typeof req.body?.altText === 'string' ? req.body.altText.trim().slice(0, 300) : undefined;
   const caption = typeof req.body?.caption === 'string' ? req.body.caption.trim().slice(0, 400) : undefined;
   const folder = typeof req.body?.folder === 'string' ? req.body.folder : undefined;
@@ -972,11 +1069,27 @@ adminRouter.patch('/media/:id', async (req: AuthRequest, res: Response) => {
     })
     .where(eq(mediaAssets.id, id))
     .returning();
+  if (!updated) {
+    res.status(404).json({ error: 'Arquivo não encontrado.' });
+    return;
+  }
+  await logAdminAction({
+    adminId: req.adminRecord!.id,
+    adminEmail: req.adminRecord!.email,
+    action: 'media.update',
+    entityType: 'media',
+    entityId: id,
+    details: { folder: updated.folder, hasAltText: Boolean(updated.altText) },
+  });
   res.json({ asset: updated });
 });
 
 adminRouter.delete('/media/:id', async (req: AuthRequest, res: Response) => {
-  const id = parseInt(String(req.params.id), 10);
+  const id = parsePositiveId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'ID inválido.' });
+    return;
+  }
   const [existing] = await db.select().from(mediaAssets).where(eq(mediaAssets.id, id)).limit(1);
   if (!existing) {
     res.status(404).json({ error: 'Arquivo não encontrado.' });
@@ -1007,6 +1120,7 @@ adminRouter.get('/subscribers', async (req: AuthRequest, res: Response) => {
       email: subscribers.email,
       firstName: subscribers.firstName,
       status: subscribers.status,
+      resendSyncPending: subscribers.resendSyncPending,
       suppressedReason: subscribers.suppressedReason,
       confirmedAt: subscribers.confirmedAt,
       unsubscribedAt: subscribers.unsubscribedAt,
@@ -1018,7 +1132,7 @@ adminRouter.get('/subscribers', async (req: AuthRequest, res: Response) => {
   res.json({ items: rows });
 });
 
-adminRouter.get('/subscribers/export.csv', async (req: AuthRequest, res: Response) => {
+adminRouter.get('/subscribers/export.csv', requireOwner, async (req: AuthRequest, res: Response) => {
   const rows = await db.select().from(subscribers).orderBy(desc(subscribers.createdAt));
   await logAdminAction({
     adminId: req.adminRecord!.id,
@@ -1033,16 +1147,35 @@ adminRouter.get('/subscribers/export.csv', async (req: AuthRequest, res: Respons
 });
 
 adminRouter.post('/subscribers/:id/unsubscribe', async (req: AuthRequest, res: Response) => {
-  const id = parseInt(String(req.params.id), 10);
+  const id = parsePositiveId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'ID inválido.' });
+    return;
+  }
   const [sub] = await db.select().from(subscribers).where(eq(subscribers.id, id)).limit(1);
   if (!sub) {
     res.status(404).json({ error: 'Assinante não encontrado.' });
     return;
   }
-  await syncContactToResend(sub.email, sub.firstName, true);
+  const syncRes = await syncContactToResend(sub.email, sub.firstName, true);
+  const syncPending = !syncRes.pendingConfig && Boolean(syncRes.error);
+  if (syncPending) {
+    await enqueueResendSyncJob({
+      subscriberId: sub.id,
+      email: sub.email,
+      firstName: sub.firstName,
+      operation: 'unsubscribe',
+      lastError: syncRes.error,
+    });
+  }
   await db
     .update(subscribers)
-    .set({ status: 'descadastrado', unsubscribedAt: new Date(), updatedAt: new Date() })
+    .set({
+      status: 'descadastrado',
+      resendSyncPending: syncPending,
+      unsubscribedAt: new Date(),
+      updatedAt: new Date(),
+    })
     .where(eq(subscribers.id, id));
   await logAdminAction({
     adminId: req.adminRecord!.id,
@@ -1050,12 +1183,37 @@ adminRouter.post('/subscribers/:id/unsubscribe', async (req: AuthRequest, res: R
     action: 'subscriber.unsubscribe',
     entityType: 'subscriber',
     entityId: id,
+    details: { resendSyncPending: syncPending },
   });
-  res.json({ ok: true });
+  res.json({ ok: true, resendSyncPending: syncPending });
 });
 
-adminRouter.delete('/subscribers/:id', async (req: AuthRequest, res: Response) => {
-  const id = parseInt(String(req.params.id), 10);
+adminRouter.delete('/subscribers/:id', requireOwner, async (req: AuthRequest, res: Response) => {
+  const id = parsePositiveId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'ID inválido.' });
+    return;
+  }
+  const [sub] = await db.select().from(subscribers).where(eq(subscribers.id, id)).limit(1);
+  if (!sub) {
+    res.status(404).json({ error: 'Assinante não encontrado.' });
+    return;
+  }
+  // Always unsubscribe/suppress the contact in Resend before removing locally (LGPD erasure)
+  const syncRes = await syncContactToResend(sub.email, sub.firstName, true);
+  if (!syncRes.pendingConfig && syncRes.error) {
+    await enqueueResendSyncJob({
+      subscriberId: sub.id,
+      email: sub.email,
+      firstName: sub.firstName,
+      operation: 'unsubscribe',
+      lastError: syncRes.error,
+    });
+    res.status(502).json({
+      error: 'Não foi possível descadastrar o contato no Resend agora. O cancelamento foi enfileirado e os disparos foram pausados até a sincronização.',
+    });
+    return;
+  }
   await db.delete(subscribers).where(eq(subscribers.id, id));
   await logAdminAction({
     adminId: req.adminRecord!.id,
@@ -1063,21 +1221,23 @@ adminRouter.delete('/subscribers/:id', async (req: AuthRequest, res: Response) =
     action: 'subscriber.delete_lgpd',
     entityType: 'subscriber',
     entityId: id,
+    details: { resendSynced: !syncRes.pendingConfig },
   });
   res.json({ ok: true });
 });
 
 // Newsletters
 adminRouter.get('/newsletters', async (_req: AuthRequest, res: Response) => {
-  const [items, pubStudies] = await Promise.all([
+  const [items, pubStudies, pendingUnsubSyncCount] = await Promise.all([
     db.select().from(newsletters).orderBy(desc(newsletters.createdAt)).limit(50),
     db
       .select({ id: studies.id, title: studies.title, bibleReference: studies.bibleReference, publishDateSp: studies.publishDateSp, slug: studies.slug, isDemo: studies.isDemo })
       .from(studies)
       .where(and(eq(studies.status, 'publicado'), isNull(studies.deletedAt), eq(studies.isDemo, false)))
       .orderBy(desc(studies.publishDateSp)),
+    countPendingUnsubscribeSyncs(),
   ]);
-  res.json({ items, eligibleStudies: pubStudies, resendStatus: getResendStatus() });
+  res.json({ items, eligibleStudies: pubStudies, resendStatus: getResendStatus(), pendingUnsubSyncCount });
 });
 
 adminRouter.post('/newsletters/preview', async (req: AuthRequest, res: Response) => {
@@ -1106,7 +1266,7 @@ adminRouter.post('/newsletters/preview', async (req: AuthRequest, res: Response)
   res.json({ html, defaultSubject });
 });
 
-adminRouter.post('/newsletters/test', async (req: AuthRequest, res: Response) => {
+adminRouter.post('/newsletters/test', requireOwner, async (req: AuthRequest, res: Response) => {
   const toEmail = typeof req.body?.toEmail === 'string' ? req.body.toEmail.trim() : '';
   const studyId = parseInt(String(req.body?.studyId || '0'), 10);
   const mode = req.body?.mode === 'full' ? 'full' : 'summary';
@@ -1152,6 +1312,15 @@ adminRouter.post('/newsletters/test', async (req: AuthRequest, res: Response) =>
     createdByEmail: req.adminRecord!.email,
   });
 
+  await logAdminAction({
+    adminId: req.adminRecord!.id,
+    adminEmail: req.adminRecord!.email,
+    action: 'newsletter.test_send',
+    entityType: 'newsletter',
+    entityId: study.id,
+    details: { toEmail, mode, sent: result.sent, pendingConfig: result.pendingConfig },
+  });
+
   if (result.pendingConfig) {
     res.status(422).json({ error: result.error, pendingConfig: true });
     return;
@@ -1163,7 +1332,7 @@ adminRouter.post('/newsletters/test', async (req: AuthRequest, res: Response) =>
   res.json({ ok: true, message: `E-mail de teste enviado para ${toEmail}.` });
 });
 
-adminRouter.post('/newsletters/send', async (req: AuthRequest, res: Response) => {
+adminRouter.post('/newsletters/send', requireOwner, async (req: AuthRequest, res: Response) => {
   const studyId = parseInt(String(req.body?.studyId || '0'), 10);
   const mode = req.body?.mode === 'full' ? 'full' : 'summary';
   const subject = typeof req.body?.subject === 'string' ? req.body.subject.trim() : undefined;
@@ -1176,9 +1345,17 @@ adminRouter.post('/newsletters/send', async (req: AuthRequest, res: Response) =>
       res.status(400).json({ error: 'Data/hora de agendamento inválida.' });
       return;
     }
-    const [study] = await db.select().from(studies).where(eq(studies.id, studyId)).limit(1);
+    const [study] = await db
+      .select()
+      .from(studies)
+      .where(and(eq(studies.id, studyId), isNull(studies.deletedAt)))
+      .limit(1);
     if (!study || study.isDemo) {
       res.status(400).json({ error: 'Estudo inválido ou demonstrativo.' });
+      return;
+    }
+    if (study.status !== 'publicado') {
+      res.status(400).json({ error: 'A newsletter avulsa só pode ser agendada para um estudo já publicado.' });
       return;
     }
     const [nl] = await db
@@ -1193,7 +1370,32 @@ adminRouter.post('/newsletters/send', async (req: AuthRequest, res: Response) =>
         isTest: false,
         createdByEmail: req.adminRecord!.email,
       })
+      .onConflictDoUpdate({
+        target: newsletters.studyId,
+        targetWhere: sql`${newsletters.isTest} = false AND ${newsletters.studyId} IS NOT NULL`,
+        set: {
+          subject: subject || `Estudo Bíblico Diário | ${study.bibleReference || 'Escrituras'} – ${study.title}`,
+          previewText: previewText || study.excerpt.slice(0, 140),
+          mode,
+          status: 'agendado',
+          scheduledForUtc: scheduledUtc,
+          updatedAt: new Date(),
+        },
+        setWhere: sql`${newsletters.status} NOT IN ('enviado', 'enviando')`,
+      })
       .returning();
+    if (!nl) {
+      res.status(409).json({ error: 'Este estudo já possui uma newsletter enviada ou em envio.' });
+      return;
+    }
+    await logAdminAction({
+      adminId: req.adminRecord!.id,
+      adminEmail: req.adminRecord!.email,
+      action: 'newsletter.schedule',
+      entityType: 'newsletter',
+      entityId: nl.id,
+      details: { studyId: study.id, mode, scheduledForSp },
+    });
     res.json({ ok: true, scheduled: true, newsletter: nl });
     return;
   }
@@ -1213,11 +1415,19 @@ adminRouter.post('/newsletters/send', async (req: AuthRequest, res: Response) =>
     action: 'newsletter.send',
     entityType: 'newsletter',
     entityId: result.newsletterId,
-    details: { studyId, mode, ok: result.ok, pendingConfig: result.pendingConfig },
+    details: {
+      studyId,
+      mode,
+      ok: result.ok,
+      pendingConfig: result.pendingConfig,
+      blockedPendingUnsubscribe: result.blockedPendingUnsubscribe,
+      needsReconciliation: result.needsReconciliation,
+    },
   });
 
   if (!result.ok) {
-    res.status(result.duplicate ? 409 : 422).json(result);
+    const conflict = result.duplicate || result.blockedPendingUnsubscribe || result.needsReconciliation;
+    res.status(conflict ? 409 : 422).json(result);
     return;
   }
   res.json(result);
@@ -1246,13 +1456,13 @@ adminRouter.post('/scheduler/run', async (req: AuthRequest, res: Response) => {
   res.json(result);
 });
 
-// Admin management (strict revocation support!)
-adminRouter.get('/admins', async (_req: AuthRequest, res: Response) => {
+// Admin management (owner-only, strict revocation support!)
+adminRouter.get('/admins', requireOwner, async (_req: AuthRequest, res: Response) => {
   const rows = await db.select().from(admins).orderBy(asc(admins.createdAt));
   res.json({ items: rows });
 });
 
-adminRouter.post('/admins', async (req: AuthRequest, res: Response) => {
+adminRouter.post('/admins', requireOwner, async (req: AuthRequest, res: Response) => {
   const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 120) : '';
   const role = req.body?.role === 'owner' ? 'owner' : 'editor';
@@ -1262,45 +1472,86 @@ adminRouter.post('/admins', async (req: AuthRequest, res: Response) => {
     return;
   }
 
-  const [created] = await db
-    .insert(admins)
-    .values({ email, name, role, active: true })
-    .onConflictDoUpdate({
-      target: admins.email,
-      set: { name: name || undefined, role, active: true, revokedAt: null },
-    })
-    .returning();
+  const outcome = await db.transaction(async (tx) => {
+    const activeOwners = await tx
+      .select({ id: admins.id, email: admins.email })
+      .from(admins)
+      .where(and(eq(admins.role, 'owner'), eq(admins.active, true)));
+
+    const existingTarget = activeOwners.find((o) => o.email.toLowerCase() === email);
+    if (existingTarget && role !== 'owner' && activeOwners.length <= 1) {
+      return { blocked: true as const, error: 'Não é possível rebaixar o último proprietário (owner) ativo.' };
+    }
+
+    const [created] = await tx
+      .insert(admins)
+      .values({ email, name, role, active: true })
+      .onConflictDoUpdate({
+        target: admins.email,
+        set: { name: name || undefined, role, active: true, revokedAt: null },
+      })
+      .returning();
+
+    return { blocked: false as const, admin: created };
+  });
+
+  if (outcome.blocked) {
+    res.status(409).json({ error: outcome.error });
+    return;
+  }
 
   await logAdminAction({
     adminId: req.adminRecord!.id,
     adminEmail: req.adminRecord!.email,
     action: 'admin.add',
     entityType: 'admin',
-    entityId: created.id,
+    entityId: outcome.admin.id,
     details: { email, role },
   });
-  res.status(201).json({ admin: created });
+  res.status(201).json({ admin: outcome.admin });
 });
 
-adminRouter.patch('/admins/:id', async (req: AuthRequest, res: Response) => {
-  const id = parseInt(String(req.params.id), 10);
+adminRouter.patch('/admins/:id', requireOwner, async (req: AuthRequest, res: Response) => {
+  const id = parsePositiveId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'ID inválido.' });
+    return;
+  }
   const active = Boolean(req.body?.active);
   if (id === req.adminRecord!.id && !active) {
     res.status(400).json({ error: 'Você não pode revogar seu próprio acesso ativo.' });
     return;
   }
 
-  const [updated] = await db
-    .update(admins)
-    .set({
-      active,
-      revokedAt: active ? null : new Date(),
-    })
-    .where(eq(admins.id, id))
-    .returning();
+  const outcome = await db.transaction(async (tx) => {
+    const [target] = await tx.select().from(admins).where(eq(admins.id, id)).limit(1);
+    if (!target) return { status: 404 as const, error: 'Administrador não encontrado.' };
 
-  if (!updated) {
-    res.status(404).json({ error: 'Administrador não encontrado.' });
+    if (!active && target.role === 'owner' && target.active) {
+      const activeOwners = await tx
+        .select({ id: admins.id })
+        .from(admins)
+        .where(and(eq(admins.role, 'owner'), eq(admins.active, true)))
+        .for('update');
+      if (activeOwners.length <= 1) {
+        return { status: 409 as const, error: 'Não é possível revogar o último proprietário (owner) ativo.' };
+      }
+    }
+
+    const [updated] = await tx
+      .update(admins)
+      .set({
+        active,
+        revokedAt: active ? null : new Date(),
+      })
+      .where(eq(admins.id, id))
+      .returning();
+
+    return { status: 200 as const, admin: updated };
+  });
+
+  if (outcome.status !== 200) {
+    res.status(outcome.status).json({ error: outcome.error });
     return;
   }
 
@@ -1310,24 +1561,28 @@ adminRouter.patch('/admins/:id', async (req: AuthRequest, res: Response) => {
     action: active ? 'admin.reactivate' : 'admin.revoke',
     entityType: 'admin',
     entityId: id,
-    details: { email: updated.email },
+    details: { email: outcome.admin.email },
   });
-  res.json({ admin: updated });
+  res.json({ admin: outcome.admin });
 });
 
-// Audit logs & LGPD Data requests
-adminRouter.get('/audit-logs', async (_req: AuthRequest, res: Response) => {
+// Audit logs & LGPD Data requests (owner-only)
+adminRouter.get('/audit-logs', requireOwner, async (_req: AuthRequest, res: Response) => {
   const rows = await db.select().from(adminAuditLogs).orderBy(desc(adminAuditLogs.createdAt)).limit(100);
   res.json({ items: rows });
 });
 
-adminRouter.get('/data-requests', async (_req: AuthRequest, res: Response) => {
+adminRouter.get('/data-requests', requireOwner, async (_req: AuthRequest, res: Response) => {
   const rows = await db.select().from(dataRequests).orderBy(desc(dataRequests.createdAt));
   res.json({ items: rows });
 });
 
-adminRouter.post('/data-requests/:id/resolve', async (req: AuthRequest, res: Response) => {
-  const id = parseInt(String(req.params.id), 10);
+adminRouter.post('/data-requests/:id/resolve', requireOwner, async (req: AuthRequest, res: Response) => {
+  const id = parsePositiveId(req.params.id);
+  if (!id) {
+    res.status(400).json({ error: 'ID inválido.' });
+    return;
+  }
   await db
     .update(dataRequests)
     .set({ status: 'concluida', resolvedAt: new Date() })
@@ -1343,7 +1598,7 @@ adminRouter.post('/data-requests/:id/resolve', async (req: AuthRequest, res: Res
 });
 
 // Site settings & integrations status
-adminRouter.get('/settings', async (_req: AuthRequest, res: Response) => {
+adminRouter.get('/settings', requireOwner, async (_req: AuthRequest, res: Response) => {
   await ensureSeeded();
   const rows = await db.select().from(siteSettings);
   const map: Record<string, string> = {};
@@ -1355,13 +1610,13 @@ adminRouter.get('/settings', async (_req: AuthRequest, res: Response) => {
       resend: getResendStatus(),
       schedulerConfigured: Boolean(process.env['SCHEDULER_SECRET']?.trim()),
       appUrl: process.env['APP_URL'] && process.env['APP_URL'] !== 'MY_APP_URL' ? process.env['APP_URL'] : null,
-      ga4Configured: Boolean(map.ga4_measurement_id),
-      gscConfigured: Boolean(map.gsc_verification_token),
+      ga4Configured: Boolean(map.ga4_measurement_id || process.env['GA4_MEASUREMENT_ID']?.trim()),
+      gscConfigured: Boolean(map.gsc_verification_token || process.env['GSC_VERIFICATION_TOKEN']?.trim()),
     },
   });
 });
 
-adminRouter.put('/settings', async (req: AuthRequest, res: Response) => {
+adminRouter.put('/settings', requireOwner, async (req: AuthRequest, res: Response) => {
   const allowedKeys = new Set([
     'site_name',
     'site_slogan',

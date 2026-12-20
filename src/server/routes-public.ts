@@ -21,16 +21,33 @@ import {
   generateOpaqueToken,
   getBaseAppUrl,
   hashToken,
+  hmacIpHash,
   sendDoubleOptInEmail,
   syncContactToResend,
 } from './resend.ts';
+import { enqueueResendSyncJob } from './scheduler.ts';
 
 export const publicRouter = Router();
 
-// Lightweight in-memory rate limiter for public forms (per IP)
+// Bounded in-memory rate limiter for public forms (per IP) with periodic pruning
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+const MAX_RATE_BUCKETS = 5_000;
+function pruneRateBuckets(now: number) {
+  for (const [k, v] of rateBuckets) {
+    if (now > v.resetAt) rateBuckets.delete(k);
+  }
+  if (rateBuckets.size > MAX_RATE_BUCKETS) {
+    const excess = rateBuckets.size - MAX_RATE_BUCKETS;
+    let removed = 0;
+    for (const k of rateBuckets.keys()) {
+      rateBuckets.delete(k);
+      if (++removed >= excess) break;
+    }
+  }
+}
 function checkRateLimit(key: string, maxRequests = 12, windowMs = 60_000): boolean {
   const now = Date.now();
+  if (rateBuckets.size > 500) pruneRateBuckets(now);
   const entry = rateBuckets.get(key);
   if (!entry || now > entry.resetAt) {
     rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
@@ -42,9 +59,7 @@ function checkRateLimit(key: string, maxRequests = 12, windowMs = 60_000): boole
 }
 
 function getClientIp(req: Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string') return forwarded.split(',')[0].trim();
-  return req.socket.remoteAddress || 'unknown';
+  return req.ip || req.socket.remoteAddress || 'unknown';
 }
 
 async function computeRealProgress() {
@@ -545,9 +560,10 @@ publicRouter.post('/newsletter/subscribe', async (req: Request, res: Response) =
 
   const email = parsed.data.email.toLowerCase();
   const firstName = parsed.data.firstName.trim();
-  const ipHash = hashToken(ip);
+  const ipHash = hmacIpHash(ip);
   const rawConfirmToken = generateOpaqueToken();
   const confirmTokenHash = hashToken(rawConfirmToken);
+  const confirmTokenExpiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000); // 48 hours
   const rawUnsubToken = generateOpaqueToken();
   const unsubscribeTokenHash = hashToken(rawUnsubToken);
 
@@ -572,6 +588,11 @@ publicRouter.post('/newsletter/subscribe', async (req: Request, res: Response) =
       return;
     }
 
+    const now = new Date();
+    const COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes
+    const WINDOW_24H_MS = 24 * 60 * 60 * 1000;
+    const MAX_SENDS_24H = 3;
+
     if (!subscriber) {
       const [inserted] = await db
         .insert(subscribers)
@@ -580,19 +601,44 @@ publicRouter.post('/newsletter/subscribe', async (req: Request, res: Response) =
           firstName,
           status: 'pendente',
           confirmTokenHash,
+          confirmTokenExpiresAt,
+          confirmSentCount: 1,
+          confirmLastSentAt: now,
           unsubscribeTokenHash,
         })
         .returning();
       subscriber = inserted;
     } else {
+      const lastSentMs = subscriber.confirmLastSentAt ? new Date(subscriber.confirmLastSentAt).getTime() : 0;
+      const elapsedMs = lastSentMs ? now.getTime() - lastSentMs : Infinity;
+      const withinWindow = elapsedMs < WINDOW_24H_MS;
+      const currentCount = withinWindow ? Number(subscriber.confirmSentCount || 0) : 0;
+
+      if (subscriber.status === 'pendente' && elapsedMs < COOLDOWN_MS) {
+        res.status(429).json({
+          error: 'Já enviamos um link de confirmação recentemente. Aguarde 10 minutos antes de solicitar um novo envio.',
+        });
+        return;
+      }
+
+      if (subscriber.status === 'pendente' && currentCount >= MAX_SENDS_24H) {
+        res.status(429).json({
+          error: 'Limite diário de reenvios de confirmação atingido (3 por 24 horas). Verifique sua caixa de spam ou tente novamente amanhã.',
+        });
+        return;
+      }
+
       const [updated] = await db
         .update(subscribers)
         .set({
           firstName: firstName || subscriber.firstName,
           status: 'pendente',
           confirmTokenHash,
+          confirmTokenExpiresAt,
+          confirmSentCount: currentCount + 1,
+          confirmLastSentAt: now,
           unsubscribeTokenHash: subscriber.unsubscribeTokenHash || unsubscribeTokenHash,
-          updatedAt: new Date(),
+          updatedAt: now,
         })
         .where(eq(subscribers.id, subscriber.id))
         .returning();
@@ -658,14 +704,31 @@ publicRouter.post('/newsletter/confirm', async (req: Request, res: Response) => 
       return;
     }
 
+    if (sub.confirmTokenExpiresAt && new Date(sub.confirmTokenExpiresAt).getTime() < Date.now()) {
+      res.status(410).json({ error: 'Este link de confirmação expirou (validade de 48h). Solicite uma nova inscrição no site.' });
+      return;
+    }
+
     const syncRes = await syncContactToResend(sub.email, sub.firstName, false);
+    const syncPending = !syncRes.pendingConfig && Boolean(syncRes.error);
+    if (syncPending) {
+      await enqueueResendSyncJob({
+        subscriberId: sub.id,
+        email: sub.email,
+        firstName: sub.firstName,
+        operation: 'upsert_active',
+        lastError: syncRes.error,
+      });
+    }
     await db
       .update(subscribers)
       .set({
         status: 'ativo',
         confirmTokenHash: null,
+        confirmTokenExpiresAt: null,
         confirmedAt: new Date(),
         resendContactId: syncRes.contactId || sub.resendContactId,
+        resendSyncPending: syncPending,
         suppressedReason: '',
         updatedAt: new Date(),
       })
@@ -701,11 +764,22 @@ publicRouter.post('/newsletter/unsubscribe', async (req: Request, res: Response)
       return;
     }
 
-    await syncContactToResend(sub.email, sub.firstName, true);
+    const syncRes = await syncContactToResend(sub.email, sub.firstName, true);
+    const syncPending = !syncRes.pendingConfig && Boolean(syncRes.error);
+    if (syncPending) {
+      await enqueueResendSyncJob({
+        subscriberId: sub.id,
+        email: sub.email,
+        firstName: sub.firstName,
+        operation: 'unsubscribe',
+        lastError: syncRes.error,
+      });
+    }
     await db
       .update(subscribers)
       .set({
         status: 'descadastrado',
+        resendSyncPending: syncPending,
         unsubscribedAt: new Date(),
         updatedAt: new Date(),
       })

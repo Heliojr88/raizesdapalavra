@@ -27,17 +27,31 @@ export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
 
 export const LOCAL_PREVIEW_DIR = path.resolve(process.cwd(), 'uploads');
 
+export function getMediaBucketName(): string {
+  return (process.env['GCS_MEDIA_BUCKET_NAME'] || process.env['GCS_BUCKET_NAME'] || '').trim();
+}
+
+export function getBackupBucketName(): string {
+  return (process.env['GCS_BACKUP_BUCKET_NAME'] || '').trim();
+}
+
 export function isGcsConfigured(): boolean {
-  return Boolean(process.env['GCS_BUCKET_NAME']?.trim());
+  return Boolean(getMediaBucketName());
 }
 
 export function getGcsStatus() {
-  const bucket = process.env['GCS_BUCKET_NAME']?.trim() || '';
+  const mediaBucket = getMediaBucketName();
+  const backupBucket = getBackupBucketName();
   const publicBase = process.env['GCS_PUBLIC_BASE_URL']?.trim() || '';
+  const isProd = process.env['NODE_ENV'] === 'production';
   return {
-    configured: Boolean(bucket),
-    bucketName: bucket || null,
-    publicBaseUrl: publicBase || (bucket ? `https://storage.googleapis.com/${bucket}` : null),
+    configured: Boolean(mediaBucket),
+    bucketName: mediaBucket || null,
+    mediaBucketName: mediaBucket || null,
+    backupBucketName: backupBucket || null,
+    backupConfigured: Boolean(backupBucket),
+    productionLocalUploadBlocked: isProd && !mediaBucket,
+    publicBaseUrl: publicBase || (mediaBucket ? `https://storage.googleapis.com/${mediaBucket}` : null),
   };
 }
 
@@ -89,7 +103,7 @@ export async function processAndStoreImage(
   const mdKey = `${folder}/${id}-md.webp`;
   const smKey = `${folder}/${id}-sm.webp`;
 
-  const bucketName = process.env['GCS_BUCKET_NAME']?.trim();
+  const bucketName = getMediaBucketName();
   if (bucketName) {
     const storage = new Storage();
     const bucket = storage.bucket(bucketName);
@@ -135,7 +149,14 @@ export async function processAndStoreImage(
     };
   }
 
-  // Explicitly marked local preview storage ONLY while GCS_BUCKET_NAME is pending setup
+  // NEVER persist permanent media uploads to ephemeral local disk in production!
+  if (process.env['NODE_ENV'] === 'production') {
+    throw new Error(
+      'Armazenamento permanente não configurado em produção. Configure GCS_MEDIA_BUCKET_NAME (bucket raizes-na-palavra-media) antes de enviar imagens.',
+    );
+  }
+
+  // Explicitly marked local preview storage ONLY while GCS_MEDIA_BUCKET_NAME is pending setup in dev/test
   const targetDir = path.resolve(LOCAL_PREVIEW_DIR, folder);
   if (!targetDir.startsWith(LOCAL_PREVIEW_DIR + path.sep)) {
     throw new Error('Diretório de mídia inválido.');
@@ -176,7 +197,7 @@ export async function deleteStoredImage(storageProvider: string, storageKey: str
   const uniqueKeys = [...new Set(keys.filter(Boolean))];
 
   if (storageProvider === 'gcs') {
-    const bucketName = process.env['GCS_BUCKET_NAME']?.trim();
+    const bucketName = getMediaBucketName();
     if (!bucketName) return;
     const storage = new Storage();
     const bucket = storage.bucket(bucketName);

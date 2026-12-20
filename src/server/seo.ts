@@ -36,7 +36,7 @@ export async function resolveSeoForPath(pathname: string, reqOrigin?: string): P
       description: defaultDesc,
       canonical: `${baseUrl}${cleanPath}`,
       ogType: 'website',
-      ogImage: `${baseUrl}/src/assets/images/hero_open_bible_1797800813257.jpg`,
+      ogImage: `${baseUrl}/images/hero_open_bible_1797800813257.jpg`,
       robots: 'noindex, nofollow',
       ssrBodyHtml: '',
     };
@@ -53,7 +53,7 @@ export async function resolveSeoForPath(pathname: string, reqOrigin?: string): P
       .limit(1);
 
     if (study) {
-      const ogImgRaw = study.ogImageUrl || study.coverImageUrl || '/src/assets/images/study_mateus5_cover_1797800813596.jpg';
+      const ogImgRaw = study.ogImageUrl || study.coverImageUrl || '/images/study_mateus5_cover_1797800813596.jpg';
       const ogImage = ogImgRaw.startsWith('http') ? ogImgRaw : `${baseUrl}${ogImgRaw}`;
       const canonical = `${baseUrl}/estudos/${encodeURIComponent(study.slug)}`;
       const title = study.seoTitle || `${study.title}${study.bibleReference ? ` — ${study.bibleReference}` : ''} | ${siteName}`;
@@ -106,7 +106,7 @@ export async function resolveSeoForPath(pathname: string, reqOrigin?: string): P
       description: 'Biblioteca completa de estudos bíblicos diários organizados por livro, capítulo, testamento e tema.',
       canonical: `${baseUrl}/estudos`,
       ogType: 'website',
-      ogImage: `${baseUrl}/src/assets/images/hero_open_bible_1797800813257.jpg`,
+      ogImage: `${baseUrl}/images/hero_open_bible_1797800813257.jpg`,
       robots: 'index, follow',
       ssrBodyHtml: `<main style="max-width:960px;margin:0 auto;padding:40px 20px;"><h1>Estudos Bíblicos</h1><ul>${recent
         .map((r) => `<li><a href="/estudos/${encodeURIComponent(r.slug)}">${escapeHtml(r.bibleReference ? `${r.bibleReference} — ` : '')}${escapeHtml(r.title)}</a><p>${escapeHtml(r.excerpt)}</p></li>`)
@@ -122,7 +122,7 @@ export async function resolveSeoForPath(pathname: string, reqOrigin?: string): P
       description: 'Acompanhe a jornada editorial pelas Escrituras nos 66 livros do cânon protestante.',
       canonical: `${baseUrl}/plano-de-leitura`,
       ogType: 'website',
-      ogImage: `${baseUrl}/src/assets/images/hero_open_bible_1797800813257.jpg`,
+      ogImage: `${baseUrl}/images/hero_open_bible_1797800813257.jpg`,
       robots: 'index, follow',
       ssrBodyHtml: `<main style="max-width:960px;margin:0 auto;padding:40px 20px;"><h1>Plano de Leitura Bíblica</h1><p>${books.map((b) => escapeHtml(b.name)).join(', ')}</p></main>`,
     };
@@ -134,7 +134,7 @@ export async function resolveSeoForPath(pathname: string, reqOrigin?: string): P
       description: 'Propósito ministerial e fundamentação bíblica do projeto Raízes na Palavra.',
       canonical: `${baseUrl}/sobre`,
       ogType: 'website',
-      ogImage: `${baseUrl}/src/assets/images/hero_open_bible_1797800813257.jpg`,
+      ogImage: `${baseUrl}/images/hero_open_bible_1797800813257.jpg`,
       robots: 'index, follow',
       ssrBodyHtml: `<main style="max-width:720px;margin:0 auto;padding:40px 20px;"><h1>Sobre o ${escapeHtml(siteName)}</h1><p>${escapeHtml(settings.about_content || '')}</p></main>`,
     };
@@ -146,7 +146,7 @@ export async function resolveSeoForPath(pathname: string, reqOrigin?: string): P
       description: 'Saiba como protegemos seus dados pessoais e como exercer seus direitos previstos na LGPD.',
       canonical: `${baseUrl}/privacidade`,
       ogType: 'website',
-      ogImage: `${baseUrl}/src/assets/images/hero_open_bible_1797800813257.jpg`,
+      ogImage: `${baseUrl}/images/hero_open_bible_1797800813257.jpg`,
       robots: 'index, follow',
       ssrBodyHtml: `<main style="max-width:720px;margin:0 auto;padding:40px 20px;"><h1>Política de Privacidade</h1><p>${escapeHtml(settings.privacy_content || '')}</p></main>`,
     };
@@ -158,7 +158,7 @@ export async function resolveSeoForPath(pathname: string, reqOrigin?: string): P
     description: defaultDesc,
     canonical: `${baseUrl}/`,
     ogType: 'website',
-    ogImage: `${baseUrl}/src/assets/images/hero_open_bible_1797800813257.jpg`,
+    ogImage: `${baseUrl}/images/hero_open_bible_1797800813257.jpg`,
     robots: 'index, follow',
     jsonLd: {
       '@context': 'https://schema.org',
@@ -199,8 +199,7 @@ export function injectSeoIntoTemplate(templateHtml: string, seo: SeoMeta, gscTok
   }
   if (ga4Id && /^G-[A-Z0-9]+$/.test(ga4Id)) {
     tags.push(
-      `<script async src="https://www.googletagmanager.com/gtag/js?id=${ga4Id}"></script>`,
-      `<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','${ga4Id}',{anonymize_ip:true});</script>`,
+      `<script>(function(){try{if(localStorage.getItem('raizes_analytics_consent')!=='granted')return;var s=document.createElement('script');s.async=true;s.src='https://www.googletagmanager.com/gtag/js?id=${ga4Id}';document.head.appendChild(s);window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','${ga4Id}',{anonymize_ip:true});}catch(e){}})();</script>`,
     );
   }
 

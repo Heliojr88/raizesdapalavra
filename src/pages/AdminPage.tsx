@@ -111,7 +111,9 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     { id: 'midia', label: 'Biblioteca de mídia', icon: Image },
     { id: 'assinantes', label: 'Assinantes', icon: Users },
     { id: 'newsletters', label: 'Newsletters', icon: Mail },
-    { id: 'configuracoes', label: 'Configurações', icon: Settings },
+    ...(adminProfile?.role === 'owner'
+      ? [{ id: 'configuracoes' as Section, label: 'Configurações', icon: Settings }]
+      : []),
   ];
 
   const openSection = (sec: Section) => {

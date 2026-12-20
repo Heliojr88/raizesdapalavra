@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   boolean,
   index,
@@ -207,8 +208,12 @@ export const subscribers = pgTable(
     firstName: text('first_name').notNull().default(''),
     status: text('status').notNull().default('pendente'), // 'pendente' | 'ativo' | 'descadastrado' | 'suprimido'
     confirmTokenHash: text('confirm_token_hash'),
+    confirmTokenExpiresAt: timestamp('confirm_token_expires_at', { withTimezone: true }),
+    confirmSentCount: integer('confirm_sent_count').notNull().default(0),
+    confirmLastSentAt: timestamp('confirm_last_sent_at', { withTimezone: true }),
     unsubscribeTokenHash: text('unsubscribe_token_hash'),
     resendContactId: text('resend_contact_id'),
+    resendSyncPending: boolean('resend_sync_pending').notNull().default(false),
     suppressedReason: text('suppressed_reason').notNull().default(''),
     confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
     unsubscribedAt: timestamp('unsubscribed_at', { withTimezone: true }),
@@ -234,27 +239,37 @@ export const consentLogs = pgTable('consent_logs', {
   consentedAt: timestamp('consented_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
-export const newsletters = pgTable('newsletters', {
-  id: serial('id').primaryKey(),
-  studyId: integer('study_id').references(() => studies.id, { onDelete: 'set null' }),
-  subject: text('subject').notNull(),
-  previewText: text('preview_text').notNull().default(''),
-  mode: text('mode').notNull().default('summary'), // 'summary' | 'full'
-  htmlSnapshot: text('html_snapshot').notNull().default(''),
-  status: text('status').notNull().default('rascunho'), // 'rascunho' | 'agendado' | 'enviando' | 'enviado' | 'falha'
-  resendBroadcastId: text('resend_broadcast_id'),
-  scheduledForUtc: timestamp('scheduled_for_utc', { withTimezone: true }),
-  sentAt: timestamp('sent_at', { withTimezone: true }),
-  retryCount: integer('retry_count').notNull().default(0),
-  lastError: text('last_error').notNull().default(''),
-  deliveredCount: integer('delivered_count').notNull().default(0),
-  bouncedCount: integer('bounced_count').notNull().default(0),
-  complainedCount: integer('complained_count').notNull().default(0),
-  isTest: boolean('is_test').notNull().default(false),
-  createdByEmail: text('created_by_email').notNull().default(''),
-  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
-});
+export const newsletters = pgTable(
+  'newsletters',
+  {
+    id: serial('id').primaryKey(),
+    studyId: integer('study_id').references(() => studies.id, { onDelete: 'set null' }),
+    subject: text('subject').notNull(),
+    previewText: text('preview_text').notNull().default(''),
+    mode: text('mode').notNull().default('summary'), // 'summary' | 'full'
+    htmlSnapshot: text('html_snapshot').notNull().default(''),
+    status: text('status').notNull().default('rascunho'), // 'rascunho' | 'agendado' | 'enviando' | 'enviado' | 'falha'
+    resendBroadcastId: text('resend_broadcast_id'),
+    scheduledForUtc: timestamp('scheduled_for_utc', { withTimezone: true }),
+    sendingStartedAt: timestamp('sending_started_at', { withTimezone: true }),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    retryCount: integer('retry_count').notNull().default(0),
+    lastError: text('last_error').notNull().default(''),
+    deliveredCount: integer('delivered_count').notNull().default(0),
+    bouncedCount: integer('bounced_count').notNull().default(0),
+    complainedCount: integer('complained_count').notNull().default(0),
+    isTest: boolean('is_test').notNull().default(false),
+    createdByEmail: text('created_by_email').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('newsletters_study_non_test_unique_idx')
+      .on(table.studyId)
+      .where(sql`${table.isTest} = false AND ${table.studyId} IS NOT NULL`),
+    index('newsletters_status_sched_idx').on(table.status, table.scheduledForUtc),
+  ],
+);
 
 export const webhookEvents = pgTable('webhook_events', {
   id: serial('id').primaryKey(),
@@ -284,6 +299,27 @@ export const dataRequests = pgTable('data_requests', {
   resolvedAt: timestamp('resolved_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const resendSyncJobs = pgTable(
+  'resend_sync_jobs',
+  {
+    id: serial('id').primaryKey(),
+    subscriberId: integer('subscriber_id').references(() => subscribers.id, { onDelete: 'set null' }),
+    email: text('email').notNull(),
+    firstName: text('first_name').notNull().default(''),
+    operation: text('operation').notNull(), // 'upsert_active' | 'unsubscribe'
+    status: text('status').notNull().default('pendente'), // 'pendente' | 'concluido' | 'falha'
+    attempts: integer('attempts').notNull().default(0),
+    nextRetryAt: timestamp('next_retry_at', { withTimezone: true }).defaultNow().notNull(),
+    lastError: text('last_error').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('resend_sync_jobs_status_retry_idx').on(table.status, table.nextRetryAt),
+    index('resend_sync_jobs_email_idx').on(table.email),
+  ],
+);
 
 export const siteSettings = pgTable('site_settings', {
   id: serial('id').primaryKey(),

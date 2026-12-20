@@ -396,7 +396,9 @@ export function StudyDetailPage({ slug, onNavigate, theme, onToggleTheme }: Stud
                   Louvores recomendados
                 </h2>
                 <ul className="space-y-3">
-                  {study.hymns.map((h, i) => (
+                  {study.hymns
+                    .filter((h) => /^https?:\/\//i.test(String(h.url || '').trim()))
+                    .map((h, i) => (
                     <li
                       key={`${h.url}-${i}`}
                       className="flex flex-wrap items-center justify-between gap-3 py-3 border-b border-[#EDE7D9] dark:border-[#242F28]"

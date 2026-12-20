@@ -101,9 +101,9 @@ async function runSeed(): Promise<void> {
         excerpt: 'A verdadeira maturidade espiritual é demonstrada pela transformação do nosso caráter à semelhança de Cristo, começando pela pobreza de espírito e avançando até sermos sal da terra e luz do mundo.',
         slug: 'mateus-5-o-carater-dos-cidadaos-do-reino',
         authorName: 'Exemplo demonstrativo',
-        coverImageUrl: '/src/assets/images/study_mateus5_cover_1797800813596.jpg',
+        coverImageUrl: '/images/study_mateus5_cover_1797800813596.jpg',
         coverImageAlt: 'Bíblia aberta sobre mesa de madeira iluminada pela luz da manhã ao lado de ramo de oliveira',
-        ogImageUrl: '/src/assets/images/study_mateus5_cover_1797800813596.jpg',
+        ogImageUrl: '/images/study_mateus5_cover_1797800813596.jpg',
         bookId: mateus?.id ?? null,
         bibleReference: 'Mateus 5',
         readingTimeMinutes: readingTime,
@@ -111,7 +111,7 @@ async function runSeed(): Promise<void> {
         contentHtml: DEMO_STUDY_HTML,
         contentJson: '{}',
         truthOfTheDay: 'No Reino de Deus, o caminho para cima começa em baixo: bem-aventurados são os que reconhecem sua total dependência da graça de Cristo.',
-        reflectionImageUrl: '/src/assets/images/study_mateus5_reflection_1797800813486.jpg',
+        reflectionImageUrl: '/images/study_mateus5_reflection_1797800813486.jpg',
         reflectionImageAlt: 'Aquarela minimalista de colinas ao amanhecer com uma oliveira solitária em tons de verde e dourado',
         hymnsJson: JSON.stringify([
           {

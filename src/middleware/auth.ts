@@ -151,3 +151,21 @@ export const requireAdmin = async (
     res.status(500).json({ error: 'Não foi possível verificar suas permissões agora.' });
   }
 };
+
+/**
+ * Restricts sensitive administrative operations (managing admins, global site settings,
+ * full exports, permanent deletions, and subscriber removal) exclusively to 'owner' role.
+ */
+export const requireOwner = (req: AuthRequest, res: Response, next: NextFunction): void => {
+  if (!req.adminRecord) {
+    res.status(401).json({ error: 'Acesso não autorizado.' });
+    return;
+  }
+  if (req.adminRecord.role !== 'owner') {
+    res.status(403).json({
+      error: 'Esta ação é restrita ao administrador proprietário (owner).',
+    });
+    return;
+  }
+  next();
+};

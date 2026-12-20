@@ -9,7 +9,7 @@ import { db } from './src/db/index.ts';
 import { newsletters, slugRedirects, siteSettings, subscribers, webhookEvents } from './src/db/schema.ts';
 import { publicRouter } from './src/server/routes-public.ts';
 import { adminRouter } from './src/server/routes-admin.ts';
-import { verifyResendWebhook } from './src/server/resend.ts';
+import { assertProductionHmacSecret, verifyResendWebhook } from './src/server/resend.ts';
 import { runScheduledJobs } from './src/server/scheduler.ts';
 import { LOCAL_PREVIEW_DIR } from './src/server/storage.ts';
 import { generateRobotsTxt, generateSitemapXml, injectSeoIntoTemplate, resolveSeoForPath } from './src/server/seo.ts';
@@ -20,6 +20,9 @@ const PORT = Number(process.env['PORT'] || 3000);
 const isProduction = process.env['NODE_ENV'] === 'production';
 
 async function startServer() {
+  if (isProduction) {
+    assertProductionHmacSecret();
+  }
   const app = express();
   app.set('trust proxy', 1);
 
@@ -72,10 +75,13 @@ async function startServer() {
             .set({ deliveredCount: sql`${newsletters.deliveredCount} + 1` })
             .where(eq(newsletters.resendBroadcastId, broadcastId));
         } else if (verified.event.type === 'email.bounced') {
-          if (email) {
+          const bounceInfo = (data.bounce ?? null) as Record<string, unknown> | null;
+          const bounceType = String(bounceInfo?.type || '').toLowerCase();
+          const isHardBounce = !bounceType || bounceType === 'permanent' || bounceType === 'hard';
+          if (email && isHardBounce) {
             await db
               .update(subscribers)
-              .set({ status: 'suprimido', suppressedReason: 'bounce', updatedAt: new Date() })
+              .set({ status: 'suprimido', suppressedReason: 'hard_bounce', updatedAt: new Date() })
               .where(eq(subscribers.email, email));
           }
           if (broadcastId) {

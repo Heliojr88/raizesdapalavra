@@ -99,7 +99,7 @@ export function HomePage({ onNavigate, onSettingsLoaded }: HomePageProps) {
 
             <div className="lg:col-span-5 hidden sm:block">
               <EditorialImage
-                src="/src/assets/images/hero_open_bible_1797800813257.jpg"
+                src="/images/hero_open_bible_1797800813257.jpg"
                 alt="Bíblia aberta diante de montanhas serenas ao amanhecer"
                 aspectClass="aspect-[16/10]"
                 className="rounded-md border border-[#FAF7F0]/15 shadow-sm"
@@ -139,7 +139,7 @@ export function HomePage({ onNavigate, onSettingsLoaded }: HomePageProps) {
                 className="block rounded-md overflow-hidden border border-[#E5DEC9] dark:border-[#242F28]"
               >
                 <EditorialImage
-                  src={featured.coverImageUrl || '/src/assets/images/study_mateus5_cover_1797800813596.jpg'}
+                  src={featured.coverImageUrl || '/images/study_mateus5_cover_1797800813596.jpg'}
                   alt={featured.coverImageAlt || featured.title}
                   aspectClass="aspect-[16/10]"
                   fallbackLabel={featured.bibleReference || featured.title}
