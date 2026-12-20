@@ -1,0 +1,81 @@
+export interface BibleBookSeed {
+  orderIndex: number;
+  testament: 'AT' | 'NT';
+  name: string;
+  abbrev: string;
+  slug: string;
+  chaptersCount: number;
+}
+
+// Os 66 livros do cânon protestante — total de 1.189 capítulos
+export const BIBLE_BOOKS_SEED: BibleBookSeed[] = [
+  // Antigo Testamento (39 livros, 929 capítulos)
+  { orderIndex: 1, testament: 'AT', name: 'Gênesis', abbrev: 'Gn', slug: 'genesis', chaptersCount: 50 },
+  { orderIndex: 2, testament: 'AT', name: 'Êxodo', abbrev: 'Êx', slug: 'exodo', chaptersCount: 40 },
+  { orderIndex: 3, testament: 'AT', name: 'Levítico', abbrev: 'Lv', slug: 'levitico', chaptersCount: 27 },
+  { orderIndex: 4, testament: 'AT', name: 'Números', abbrev: 'Nm', slug: 'numeros', chaptersCount: 36 },
+  { orderIndex: 5, testament: 'AT', name: 'Deuteronômio', abbrev: 'Dt', slug: 'deuteronomio', chaptersCount: 34 },
+  { orderIndex: 6, testament: 'AT', name: 'Josué', abbrev: 'Js', slug: 'josue', chaptersCount: 24 },
+  { orderIndex: 7, testament: 'AT', name: 'Juízes', abbrev: 'Jz', slug: 'juizes', chaptersCount: 21 },
+  { orderIndex: 8, testament: 'AT', name: 'Rute', abbrev: 'Rt', slug: 'rute', chaptersCount: 4 },
+  { orderIndex: 9, testament: 'AT', name: '1 Samuel', abbrev: '1Sm', slug: '1-samuel', chaptersCount: 31 },
+  { orderIndex: 10, testament: 'AT', name: '2 Samuel', abbrev: '2Sm', slug: '2-samuel', chaptersCount: 24 },
+  { orderIndex: 11, testament: 'AT', name: '1 Reis', abbrev: '1Rs', slug: '1-reis', chaptersCount: 22 },
+  { orderIndex: 12, testament: 'AT', name: '2 Reis', abbrev: '2Rs', slug: '2-reis', chaptersCount: 25 },
+  { orderIndex: 13, testament: 'AT', name: '1 Crônicas', abbrev: '1Cr', slug: '1-cronicas', chaptersCount: 29 },
+  { orderIndex: 14, testament: 'AT', name: '2 Crônicas', abbrev: '2Cr', slug: '2-cronicas', chaptersCount: 36 },
+  { orderIndex: 15, testament: 'AT', name: 'Esdras', abbrev: 'Ed', slug: 'esdras', chaptersCount: 10 },
+  { orderIndex: 16, testament: 'AT', name: 'Neemias', abbrev: 'Ne', slug: 'neemias', chaptersCount: 13 },
+  { orderIndex: 17, testament: 'AT', name: 'Ester', abbrev: 'Et', slug: 'ester', chaptersCount: 10 },
+  { orderIndex: 18, testament: 'AT', name: 'Jó', abbrev: 'Jó', slug: 'jo', chaptersCount: 42 },
+  { orderIndex: 19, testament: 'AT', name: 'Salmos', abbrev: 'Sl', slug: 'salmos', chaptersCount: 150 },
+  { orderIndex: 20, testament: 'AT', name: 'Provérbios', abbrev: 'Pv', slug: 'proverbios', chaptersCount: 31 },
+  { orderIndex: 21, testament: 'AT', name: 'Eclesiastes', abbrev: 'Ec', slug: 'eclesiastes', chaptersCount: 12 },
+  { orderIndex: 22, testament: 'AT', name: 'Cantares', abbrev: 'Ct', slug: 'cantares', chaptersCount: 8 },
+  { orderIndex: 23, testament: 'AT', name: 'Isaías', abbrev: 'Is', slug: 'isaias', chaptersCount: 66 },
+  { orderIndex: 24, testament: 'AT', name: 'Jeremias', abbrev: 'Jr', slug: 'jeremias', chaptersCount: 52 },
+  { orderIndex: 25, testament: 'AT', name: 'Lamentações', abbrev: 'Lm', slug: 'lamentacoes', chaptersCount: 5 },
+  { orderIndex: 26, testament: 'AT', name: 'Ezequiel', abbrev: 'Ez', slug: 'ezequiel', chaptersCount: 48 },
+  { orderIndex: 27, testament: 'AT', name: 'Daniel', abbrev: 'Dn', slug: 'daniel', chaptersCount: 12 },
+  { orderIndex: 28, testament: 'AT', name: 'Oséias', abbrev: 'Os', slug: 'oseias', chaptersCount: 14 },
+  { orderIndex: 29, testament: 'AT', name: 'Joel', abbrev: 'Jl', slug: 'joel', chaptersCount: 3 },
+  { orderIndex: 30, testament: 'AT', name: 'Amós', abbrev: 'Am', slug: 'amos', chaptersCount: 9 },
+  { orderIndex: 31, testament: 'AT', name: 'Obadias', abbrev: 'Ob', slug: 'obadias', chaptersCount: 1 },
+  { orderIndex: 32, testament: 'AT', name: 'Jonas', abbrev: 'Jn', slug: 'jonas', chaptersCount: 4 },
+  { orderIndex: 33, testament: 'AT', name: 'Miqueias', abbrev: 'Mq', slug: 'miqueias', chaptersCount: 7 },
+  { orderIndex: 34, testament: 'AT', name: 'Naum', abbrev: 'Na', slug: 'naum', chaptersCount: 3 },
+  { orderIndex: 35, testament: 'AT', name: 'Habacuque', abbrev: 'Hc', slug: 'habacuque', chaptersCount: 3 },
+  { orderIndex: 36, testament: 'AT', name: 'Sofonias', abbrev: 'Sf', slug: 'sofonias', chaptersCount: 3 },
+  { orderIndex: 37, testament: 'AT', name: 'Ageu', abbrev: 'Ag', slug: 'ageu', chaptersCount: 2 },
+  { orderIndex: 38, testament: 'AT', name: 'Zacarias', abbrev: 'Zc', slug: 'zacarias', chaptersCount: 14 },
+  { orderIndex: 39, testament: 'AT', name: 'Malaquias', abbrev: 'Ml', slug: 'malaquias', chaptersCount: 4 },
+
+  // Novo Testamento (27 livros, 260 capítulos)
+  { orderIndex: 40, testament: 'NT', name: 'Mateus', abbrev: 'Mt', slug: 'mateus', chaptersCount: 28 },
+  { orderIndex: 41, testament: 'NT', name: 'Marcos', abbrev: 'Mc', slug: 'marcos', chaptersCount: 16 },
+  { orderIndex: 42, testament: 'NT', name: 'Lucas', abbrev: 'Lc', slug: 'lucas', chaptersCount: 24 },
+  { orderIndex: 43, testament: 'NT', name: 'João', abbrev: 'Jo', slug: 'joao', chaptersCount: 21 },
+  { orderIndex: 44, testament: 'NT', name: 'Atos', abbrev: 'At', slug: 'atos', chaptersCount: 28 },
+  { orderIndex: 45, testament: 'NT', name: 'Romanos', abbrev: 'Rm', slug: 'romanos', chaptersCount: 16 },
+  { orderIndex: 46, testament: 'NT', name: '1 Coríntios', abbrev: '1Co', slug: '1-corintios', chaptersCount: 16 },
+  { orderIndex: 47, testament: 'NT', name: '2 Coríntios', abbrev: '2Co', slug: '2-corintios', chaptersCount: 13 },
+  { orderIndex: 48, testament: 'NT', name: 'Gálatas', abbrev: 'Gl', slug: 'galatas', chaptersCount: 6 },
+  { orderIndex: 49, testament: 'NT', name: 'Efésios', abbrev: 'Ef', slug: 'efesios', chaptersCount: 6 },
+  { orderIndex: 50, testament: 'NT', name: 'Filipenses', abbrev: 'Fp', slug: 'filipenses', chaptersCount: 4 },
+  { orderIndex: 51, testament: 'NT', name: 'Colossenses', abbrev: 'Cl', slug: 'colossenses', chaptersCount: 4 },
+  { orderIndex: 52, testament: 'NT', name: '1 Tessalonicenses', abbrev: '1Ts', slug: '1-tessalonicenses', chaptersCount: 5 },
+  { orderIndex: 53, testament: 'NT', name: '2 Tessalonicenses', abbrev: '2Ts', slug: '2-tessalonicenses', chaptersCount: 3 },
+  { orderIndex: 54, testament: 'NT', name: '1 Timóteo', abbrev: '1Tm', slug: '1-timoteo', chaptersCount: 6 },
+  { orderIndex: 55, testament: 'NT', name: '2 Timóteo', abbrev: '2Tm', slug: '2-timoteo', chaptersCount: 4 },
+  { orderIndex: 56, testament: 'NT', name: 'Tito', abbrev: 'Tt', slug: 'tito', chaptersCount: 3 },
+  { orderIndex: 57, testament: 'NT', name: 'Filemom', abbrev: 'Fm', slug: 'filemom', chaptersCount: 1 },
+  { orderIndex: 58, testament: 'NT', name: 'Hebreus', abbrev: 'Hb', slug: 'hebreus', chaptersCount: 13 },
+  { orderIndex: 59, testament: 'NT', name: 'Tiago', abbrev: 'Tg', slug: 'tiago', chaptersCount: 5 },
+  { orderIndex: 60, testament: 'NT', name: '1 Pedro', abbrev: '1Pe', slug: '1-pedro', chaptersCount: 5 },
+  { orderIndex: 61, testament: 'NT', name: '2 Pedro', abbrev: '2Pe', slug: '2-pedro', chaptersCount: 3 },
+  { orderIndex: 62, testament: 'NT', name: '1 João', abbrev: '1Jo', slug: '1-joao', chaptersCount: 5 },
+  { orderIndex: 63, testament: 'NT', name: '2 João', abbrev: '2Jo', slug: '2-joao', chaptersCount: 1 },
+  { orderIndex: 64, testament: 'NT', name: '3 João', abbrev: '3Jo', slug: '3-joao', chaptersCount: 1 },
+  { orderIndex: 65, testament: 'NT', name: 'Judas', abbrev: 'Jd', slug: 'judas', chaptersCount: 1 },
+  { orderIndex: 66, testament: 'NT', name: 'Apocalipse', abbrev: 'Ap', slug: 'apocalipse', chaptersCount: 22 },
+];

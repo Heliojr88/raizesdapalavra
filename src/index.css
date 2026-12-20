@@ -1,0 +1,373 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Cormorant Garamond", Georgia, serif;
+  --font-reading: "Lora", Georgia, serif;
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+
+  --color-forest: #293D31;
+  --color-forest-deep: #1E2D24;
+  --color-olive: #65765D;
+  --color-parchment: #FAF7F0;
+  --color-parchment-deep: #F1ECE0;
+  --color-gold: #B49A65;
+  --color-gold-soft: #C9B282;
+  --color-bark: #776747;
+  --color-ink: #252822;
+}
+
+@layer base {
+  html {
+    background-color: #FAF7F0;
+    color: #252822;
+    font-family: "Inter", system-ui, sans-serif;
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  html.dark {
+    background-color: #141916;
+    color: #ECE7DA;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+  }
+
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+}
+
+/* Editorial long-form reading styles (used in public StudyPage and TipTap editor) */
+.editorial-prose {
+  font-family: "Lora", Georgia, serif;
+  line-height: 1.82;
+  color: #252822;
+}
+
+.dark .editorial-prose {
+  color: #E7E1D3;
+}
+
+.editorial-prose > p:first-of-type {
+  margin-top: 0;
+}
+
+.editorial-prose h1 {
+  font-family: "Cormorant Garamond", Georgia, serif;
+  font-size: 2.25rem;
+  line-height: 1.18;
+  font-weight: 600;
+  color: #293D31;
+  margin: 2.25rem 0 0.85rem;
+}
+
+.dark .editorial-prose h1 {
+  color: #ECE7DA;
+}
+
+.editorial-prose h2 {
+  font-family: "Cormorant Garamond", Georgia, serif;
+  font-size: 1.85rem;
+  line-height: 1.24;
+  font-weight: 600;
+  color: #293D31;
+  margin: 2.25rem 0 0.75rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid #E5DEC9;
+}
+
+.dark .editorial-prose h2 {
+  color: #ECE7DA;
+  border-bottom-color: #2A352E;
+}
+
+.editorial-prose h3 {
+  font-family: "Cormorant Garamond", Georgia, serif;
+  font-size: 1.45rem;
+  line-height: 1.3;
+  font-weight: 600;
+  color: #293D31;
+  margin: 1.75rem 0 0.5rem;
+}
+
+.dark .editorial-prose h3 {
+  color: #DDD5C1;
+}
+
+.editorial-prose h4 {
+  font-family: "Inter", system-ui, sans-serif;
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #776747;
+  margin: 1.5rem 0 0.5rem;
+}
+
+.dark .editorial-prose h4 {
+  color: #C9B282;
+}
+
+.editorial-prose p {
+  margin: 1.05rem 0;
+}
+
+.editorial-prose a {
+  color: #293D31;
+  text-decoration: underline;
+  text-decoration-color: #B49A65;
+  text-underline-offset: 3px;
+}
+
+.dark .editorial-prose a {
+  color: #D7C294;
+}
+
+.editorial-prose ul {
+  list-style-type: disc;
+  padding-left: 1.4rem;
+  margin: 1rem 0;
+}
+
+.editorial-prose ol {
+  list-style-type: decimal;
+  padding-left: 1.4rem;
+  margin: 1rem 0;
+}
+
+.editorial-prose li {
+  margin: 0.45rem 0;
+}
+
+.editorial-prose blockquote {
+  margin: 1.75rem 0;
+  padding: 1.25rem 1.75rem;
+  border-top: 1px solid #DDD4BE;
+  border-bottom: 1px solid #DDD4BE;
+  font-family: "Cormorant Garamond", Georgia, serif;
+  font-style: italic;
+  font-size: 1.35rem;
+  line-height: 1.55;
+  color: #293D31;
+  text-align: center;
+}
+
+.dark .editorial-prose blockquote {
+  border-top-color: #2E3A33;
+  border-bottom-color: #2E3A33;
+  color: #E5DAC1;
+}
+
+.editorial-prose hr {
+  border: 0;
+  border-top: 1px solid #DDD4BE;
+  margin: 2.25rem auto;
+  width: 60%;
+}
+
+.dark .editorial-prose hr {
+  border-top-color: #2E3A33;
+}
+
+.editorial-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  margin: 1.5rem auto;
+  display: block;
+}
+
+.editorial-prose figure {
+  margin: 1.75rem 0;
+}
+
+.editorial-prose figcaption {
+  font-family: "Lora", Georgia, serif;
+  font-style: italic;
+  font-size: 0.82rem;
+  color: #776747;
+  text-align: center;
+  margin-top: 0.5rem;
+}
+
+.dark .editorial-prose figcaption {
+  color: #AFA38A;
+}
+
+.editorial-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.5rem 0;
+  font-family: "Inter", system-ui, sans-serif;
+  font-size: 0.9rem;
+}
+
+.editorial-prose th,
+.editorial-prose td {
+  border: 1px solid #DDD4BE;
+  padding: 0.6rem 0.8rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.dark .editorial-prose th,
+.dark .editorial-prose td {
+  border-color: #2F3B34;
+}
+
+.editorial-prose th {
+  background-color: #F1ECE0;
+  font-weight: 600;
+  color: #293D31;
+}
+
+.dark .editorial-prose th {
+  background-color: #1F2823;
+  color: #ECE7DA;
+}
+
+/* Custom editorial blocks (scripture, reflection, prayer, gallery) — NO thick left accent borders */
+.editorial-prose .editorial-block {
+  margin: 1.75rem 0;
+  padding: 1.35rem 1.5rem;
+  border-radius: 6px;
+  border: 1px solid #DFD7C4;
+  background-color: #F4EFE4;
+}
+
+.dark .editorial-prose .editorial-block {
+  border-color: #2C3730;
+  background-color: #1B231E;
+}
+
+.editorial-prose .editorial-block-scripture {
+  background-color: #FFFFFF;
+  border-color: #D7CBB0;
+}
+
+.dark .editorial-prose .editorial-block-scripture {
+  background-color: #1A221D;
+  border-color: #354137;
+}
+
+.editorial-prose .editorial-block-prayer {
+  background-color: #F1ECE0;
+  border-color: #D5CBB3;
+  font-style: italic;
+}
+
+.dark .editorial-prose .editorial-block-prayer {
+  background-color: #19211C;
+  border-color: #313E34;
+}
+
+.editorial-prose .editorial-block h3 {
+  margin-top: 0;
+  font-size: 1.25rem;
+}
+
+.editorial-prose .editorial-block p:last-child,
+.editorial-prose .editorial-block ol:last-child,
+.editorial-prose .editorial-block ul:last-child {
+  margin-bottom: 0;
+}
+
+.editorial-prose .editorial-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.75rem;
+  margin: 1.75rem 0;
+}
+
+.editorial-prose .editorial-gallery img {
+  margin: 0;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+}
+
+.editorial-prose iframe {
+  width: 100%;
+  border-radius: 6px;
+  margin: 1.5rem 0;
+  border: 0;
+}
+
+.editorial-prose div[data-youtube-video] iframe {
+  aspect-ratio: 16 / 9;
+  height: auto;
+}
+
+/* TipTap editor canvas polish */
+.ProseMirror {
+  outline: none;
+  min-height: 440px;
+}
+
+.ProseMirror p.is-editor-empty:first-child::before {
+  color: #9A907A;
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+
+.ProseMirror table .selectedCell:after {
+  background: rgba(180, 154, 101, 0.2);
+  content: "";
+  left: 0; right: 0; top: 0; bottom: 0;
+  pointer-events: none;
+  position: absolute;
+  z-index: 2;
+}
+
+.ProseMirror td, .ProseMirror th {
+  position: relative;
+}
+
+/* Editorial print / PDF stylesheet */
+@media print {
+  @page {
+    margin: 18mm 16mm;
+  }
+
+  html, body {
+    background: #FFFFFF !important;
+    color: #1A1A1A !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .editorial-prose {
+    color: #1A1A1A !important;
+    font-size: 11pt !important;
+    line-height: 1.6 !important;
+  }
+
+  .editorial-prose h2,
+  .editorial-prose h3 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .editorial-prose .editorial-block,
+  .editorial-prose blockquote,
+  .editorial-prose figure {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
+.print-only {
+  display: none;
+}

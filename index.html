@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Raízes na Palavra — Estudos Bíblicos Diários</title>
+    <meta name="description" content="Conhecendo as Escrituras. Vivendo o Evangelho. Uma jornada diária pela Bíblia, capítulo por capítulo, com estudos bíblicos gratuitos e fundamentados no Evangelho." />
+    <meta property="og:title" content="Raízes na Palavra — Estudos Bíblicos Diários" />
+    <meta property="og:description" content="Conhecendo as Escrituras. Vivendo o Evangelho. Estudos bíblicos gratuitos, de domingo a domingo." />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="pt_BR" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&family=Inter:wght@400;500;600;700&family=Lora:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('raizes_theme');
+          if (t === 'dark') {
+            document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"><!--SSR_OUTLET--></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

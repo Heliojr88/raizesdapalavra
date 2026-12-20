@@ -1,0 +1,6 @@
+{
+  "name": "Raízes na Palavra",
+  "description": "Conhecendo as Escrituras. Vivendo o Evangelho. Portal editorial de estudos bíblicos diários, plano de leitura dos 66 livros, newsletter e CMS administrativo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
