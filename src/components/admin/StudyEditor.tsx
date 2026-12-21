@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { RichTextEditor } from './RichTextEditor.tsx';
 import { authFetch } from '../../lib/firebase.ts';
+import { sanitizePreviewHtml } from '../../lib/sanitizeClient.ts';
 import {
   estimateReadingTimeMinutes,
   formatBibleChaptersLabel,
@@ -1047,33 +1048,7 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
                   <div
                     className="editorial-prose text-[17px]"
                     dangerouslySetInnerHTML={{
-                      __html: (() => {
-                        if (typeof window === 'undefined') return '';
-                        const doc = new DOMParser().parseFromString(contentHtmlRef.current || '', 'text/html');
-                        doc.querySelectorAll('script, style, object, embed, form, input, button, textarea, select').forEach((el) => el.remove());
-                        doc.querySelectorAll('iframe').forEach((el) => {
-                          const src = el.getAttribute('src') || '';
-                          try {
-                            const host = new URL(src).hostname;
-                            if (!['www.youtube.com', 'youtube.com', 'www.youtube-nocookie.com', 'open.spotify.com'].includes(host)) {
-                              el.remove();
-                            }
-                          } catch {
-                            el.remove();
-                          }
-                        });
-                        doc.querySelectorAll('*').forEach((el) => {
-                          for (const attr of Array.from(el.attributes)) {
-                            const name = attr.name.toLowerCase();
-                            const val = attr.value.trim().toLowerCase();
-                            if (name.startsWith('on')) el.removeAttribute(attr.name);
-                            if ((name === 'href' || name === 'src') && (val.startsWith('javascript:') || val.startsWith('data:') || val.startsWith('vbscript:'))) {
-                              el.removeAttribute(attr.name);
-                            }
-                          }
-                        });
-                        return doc.body.innerHTML;
-                      })(),
+                      __html: sanitizePreviewHtml(contentHtmlRef.current || ''),
                     }}
                   />
                 </div>

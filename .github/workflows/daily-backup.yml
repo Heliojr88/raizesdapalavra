@@ -1,0 +1,89 @@
+name: Backup Diário PostgreSQL (Neon -> GCS Privado)
+
+on:
+  schedule:
+    # 03:00 UTC = 00:00 America/Sao_Paulo (todos os dias)
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: daily-postgres-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Dump e envio seguro para bucket privado
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Instalar cliente PostgreSQL 17
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y postgresql-common ca-certificates curl
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-17
+
+      - name: Validar segredos obrigatórios
+        env:
+          DATABASE_URL_DIRECT: ${{ secrets.DATABASE_URL_DIRECT }}
+          GCS_BACKUP_BUCKET_NAME: ${{ secrets.GCS_BACKUP_BUCKET_NAME }}
+        run: |
+          if [ -z "$DATABASE_URL_DIRECT" ]; then
+            echo "::error::Secret DATABASE_URL_DIRECT não configurado."
+            exit 1
+          fi
+          if [ -z "$GCS_BACKUP_BUCKET_NAME" ]; then
+            echo "::error::Secret GCS_BACKUP_BUCKET_NAME não configurado."
+            exit 1
+          fi
+
+      - name: Executar pg_dump (conexão direta) e validar arquivo compactado
+        env:
+          DATABASE_URL_DIRECT: ${{ secrets.DATABASE_URL_DIRECT }}
+        run: |
+          DATE_DIR="$(date -u +%Y-%m-%d)"
+          STAMP="$(date -u +%Y-%m-%d_%H%M%S)"
+          FILE="raizes-${STAMP}.sql.gz"
+          echo "DATE_DIR=${DATE_DIR}" >> "$GITHUB_ENV"
+          echo "BACKUP_FILE=${FILE}" >> "$GITHUB_ENV"
+
+          pg_dump "$DATABASE_URL_DIRECT" \
+            --format=plain \
+            --no-owner \
+            --no-privileges \
+            --clean \
+            --if-exists | gzip -9 > "$FILE"
+
+          gzip -t "$FILE"
+          SIZE_BYTES=$(stat -c%s "$FILE")
+          if [ "$SIZE_BYTES" -lt 256 ]; then
+            echo "::error::Arquivo de backup suspeitamente vazio (${SIZE_BYTES} bytes)."
+            exit 1
+          fi
+          SHA256=$(sha256sum "$FILE" | awk '{print $1}')
+          echo "Backup validado: ${FILE} (${SIZE_BYTES} bytes, sha256=${SHA256})"
+
+      - name: Autenticar no Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_BACKUP_SERVICE_ACCOUNT }}
+
+      - name: Configurar gcloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Enviar backup para bucket privado GCS (retenção 30 dias via lifecycle)
+        env:
+          GCS_BACKUP_BUCKET_NAME: ${{ secrets.GCS_BACKUP_BUCKET_NAME }}
+        run: |
+          DEST="gs://${GCS_BACKUP_BUCKET_NAME}/postgres/${DATE_DIR}/${BACKUP_FILE}"
+          gcloud storage cp "$BACKUP_FILE" "$DEST" \
+            --content-type="application/gzip"
+          gcloud storage ls -l "$DEST"
+          rm -f "$BACKUP_FILE"
+          echo "Backup enviado com sucesso para bucket privado."

@@ -453,8 +453,35 @@ export async function dispatchNewsletterForStudy(
  * 3. Atomically publishes due scheduled studies
  * 4. Dispatches newsletters strictly after commit (blocked if pending unsubscribes remain)
  */
-export async function runScheduledJobs(appUrlInput?: string) {
+export async function runScheduledJobs(appUrlInput?: string, options?: { manual?: boolean }) {
   const appUrl = getBaseAppUrl(appUrlInput);
+  const nowCheck = new Date();
+  const staleCutoff = new Date(nowCheck.getTime() - STALE_SENDING_MS);
+
+  // Single lightweight read-only check so automated cron ticks skip DB writes when idle (Neon-friendly)
+  if (!options?.manual) {
+    const idleResult = await db.execute(sql`
+      SELECT
+        EXISTS (SELECT 1 FROM resend_sync_jobs WHERE status IN ('pendente', 'falha') AND next_retry_at <= ${nowCheck} AND attempts < ${MAX_SYNC_ATTEMPTS}) AS has_sync,
+        EXISTS (SELECT 1 FROM newsletters WHERE status = 'enviando' AND is_test = false AND coalesce(sending_started_at, updated_at) <= ${staleCutoff}) AS has_stale,
+        EXISTS (SELECT 1 FROM studies WHERE status = 'agendado' AND deleted_at IS NULL AND scheduled_for_utc <= ${nowCheck}) AS has_study,
+        EXISTS (SELECT 1 FROM newsletters WHERE status = 'agendado' AND is_test = false AND scheduled_for_utc <= ${nowCheck}) AS has_newsletter
+    `);
+    const flagRow = ((idleResult as unknown as { rows?: Array<Record<string, boolean>> }).rows || [])[0] || {};
+    if (!flagRow.has_sync && !flagRow.has_stale && !flagRow.has_study && !flagRow.has_newsletter) {
+      return {
+        runId: null,
+        status: 'ocioso' as const,
+        skippedIdle: true,
+        publishedStudiesCount: 0,
+        sentNewslettersCount: 0,
+        queueResult: { processed: 0, succeeded: 0, remainingPendingUnsubscribes: 0 },
+        recoveryResult: { reconciled: 0, sent: 0, failed: 0 },
+        errors: [] as string[],
+      };
+    }
+  }
+
   const [run] = await db
     .insert(schedulerRuns)
     .values({ status: 'executando' })

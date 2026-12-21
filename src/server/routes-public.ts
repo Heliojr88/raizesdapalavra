@@ -560,7 +560,16 @@ publicRouter.post('/newsletter/subscribe', async (req: Request, res: Response) =
 
   const email = parsed.data.email.toLowerCase();
   const firstName = parsed.data.firstName.trim();
-  const ipHash = hmacIpHash(ip);
+  let ipHash: string;
+  try {
+    ipHash = hmacIpHash(ip);
+  } catch (err) {
+    console.warn('Newsletter subscribe blocked — missing production HMAC secret:', err instanceof Error ? err.message : err);
+    res.status(503).json({
+      error: 'As inscrições na newsletter aguardam a configuração de segurança (CONSENT_IP_HMAC_SECRET) no servidor de produção.',
+    });
+    return;
+  }
   const rawConfirmToken = generateOpaqueToken();
   const confirmTokenHash = hashToken(rawConfirmToken);
   const confirmTokenExpiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000); // 48 hours

@@ -1444,13 +1444,13 @@ adminRouter.get('/scheduler/runs', async (_req: AuthRequest, res: Response) => {
 
 adminRouter.post('/scheduler/run', async (req: AuthRequest, res: Response) => {
   const appUrl = getBaseAppUrl(`${req.protocol}://${req.get('host')}`);
-  const result = await runScheduledJobs(appUrl);
+  const result = await runScheduledJobs(appUrl, { manual: true });
   await logAdminAction({
     adminId: req.adminRecord!.id,
     adminEmail: req.adminRecord!.email,
     action: 'scheduler.manual_run',
     entityType: 'scheduler',
-    entityId: result.runId,
+    entityId: result.runId ?? undefined,
     details: result,
   });
   res.json(result);

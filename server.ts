@@ -4,7 +4,6 @@ import path from 'node:path';
 import express, { type Request, type Response } from 'express';
 import * as dotenv from 'dotenv';
 import { eq, sql } from 'drizzle-orm';
-import { createServer as createViteServer } from 'vite';
 import { db } from './src/db/index.ts';
 import { newsletters, slugRedirects, siteSettings, subscribers, webhookEvents } from './src/db/schema.ts';
 import { publicRouter } from './src/server/routes-public.ts';
@@ -21,7 +20,15 @@ const isProduction = process.env['NODE_ENV'] === 'production';
 
 async function startServer() {
   if (isProduction) {
-    assertProductionHmacSecret();
+    try {
+      assertProductionHmacSecret();
+    } catch (err) {
+      console.warn(
+        '[CONFIG] Aviso de inicialização:',
+        err instanceof Error ? err.message : 'CONSENT_IP_HMAC_SECRET ausente.',
+        'Novas inscrições na newsletter ficarão bloqueadas até que o segredo seja configurado em produção.',
+      );
+    }
   }
   const app = express();
   app.set('trust proxy', 1);
@@ -190,6 +197,7 @@ async function startServer() {
 
   // Serve Vite middleware in development or built dist in production, with SSR HTML SEO injection
   if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'custom',
