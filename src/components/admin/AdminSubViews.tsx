@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   Check,
   Copy,
   Download,
@@ -25,11 +24,10 @@ interface NotifyProps {
 export function AdminDashboardView({
   onEditStudy,
   onNewStudy,
-  onGoSection,
 }: {
   onEditStudy: (id: number) => void;
   onNewStudy: () => void;
-  onGoSection: (sec: string) => void;
+  onGoSection?: (sec: string) => void;
 }) {
   const [data, setData] = useState<{
     metrics: Record<string, number>;
@@ -64,13 +62,6 @@ export function AdminDashboardView({
     { label: 'Visualizações reais', value: m.totalViews },
   ];
 
-  const pendingItems: string[] = [];
-  if (!data.integrations.gcs.configured) pendingItems.push('Google Cloud Storage (GCS_BUCKET_NAME) — imagens em preview local até configurar.');
-  if (!data.integrations.resend.configured) pendingItems.push('Resend API (RESEND_API_KEY e RESEND_FROM_EMAIL) — disparos e double opt-in pendentes.');
-  if (!data.integrations.resend.hasSegmentId) pendingItems.push('Segmento Resend (RESEND_SEGMENT_ID) — necessário para Broadcasts diários.');
-  if (!data.integrations.resend.hasWebhookSecret) pendingItems.push('Webhook Resend/Svix (RESEND_WEBHOOK_SECRET) — bounces e descadastros automáticos pendentes.');
-  if (!data.integrations.schedulerConfigured) pendingItems.push('Cloud Scheduler (SCHEDULER_SECRET) — agendamento automático em produção pendente.');
-
   return (
     <div className="space-y-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -103,32 +94,6 @@ export function AdminDashboardView({
           </div>
         ))}
       </div>
-
-      {/* Pending External Integrations Notice */}
-      {pendingItems.length > 0 && (
-        <div className="p-5 rounded-md border border-[#DFD7C4] dark:border-[#344037] bg-[#F4EFE4] dark:bg-[#1B231E]">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="w-4 h-4 text-[#B49A65] shrink-0 mt-0.5" />
-            <div className="space-y-1.5">
-              <p className="text-xs font-semibold text-[#293D31] dark:text-[#ECE7DA]">
-                Integrações externas pendentes de credenciais ({pendingItems.length})
-              </p>
-              <ul className="text-xs text-[#65765D] dark:text-[#C4BCA8] list-disc pl-4 space-y-1">
-                {pendingItems.map((item) => (
-                  <li key={item}>{item}</li>
-                ))}
-              </ul>
-              <button
-                type="button"
-                onClick={() => onGoSection('configuracoes')}
-                className="text-xs font-medium text-[#293D31] dark:text-[#C9B282] underline underline-offset-4 cursor-pointer"
-              >
-                Ver instruções de configuração
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
         {/* Top Studies */}
@@ -262,17 +227,23 @@ export function AdminStudiesView({
 
   const handleDuplicate = async (id: number) => {
     const res = await authFetch(`/api/admin/studies/${id}/duplicate`, { method: 'POST' });
+    const json = await res.json().catch(() => ({}));
     if (res.ok) {
       onNotify('Estudo duplicado como rascunho.');
       load();
+    } else {
+      onNotify(json.error || 'Não foi possível duplicar o estudo.');
     }
   };
 
   const handleRestore = async (id: number) => {
     const res = await authFetch(`/api/admin/studies/${id}/restore`, { method: 'POST' });
+    const json = await res.json().catch(() => ({}));
     if (res.ok) {
       onNotify('Estudo restaurado da lixeira.');
       load();
+    } else {
+      onNotify(json.error || 'Não foi possível restaurar o estudo.');
     }
   };
 
@@ -280,16 +251,23 @@ export function AdminStudiesView({
     if (!confirmDelete) return;
     const qs = confirmDelete.permanent ? '?permanent=true' : '';
     const res = await authFetch(`/api/admin/studies/${confirmDelete.id}${qs}`, { method: 'DELETE' });
+    const json = await res.json().catch(() => ({}));
     setConfirmDelete(null);
     if (res.ok) {
       onNotify(confirmDelete.permanent ? 'Estudo excluído definitivamente.' : 'Estudo movido para a lixeira.');
       load();
+    } else {
+      onNotify(json.error || 'Não foi possível excluir o estudo.');
     }
   };
 
   const handleExport = async (id: number, slug: string, fmt: 'md' | 'json') => {
     const res = await authFetch(`/api/admin/studies/${id}/export/${fmt}`);
-    if (!res.ok) return;
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      onNotify(json.error || 'Não foi possível exportar o estudo.');
+      return;
+    }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -455,8 +433,12 @@ export function AdminCalendarView({
 
   const runSchedulerNow = async () => {
     const res = await authFetch('/api/admin/scheduler/run', { method: 'POST' });
-    const json = await res.json();
-    onNotify(`Agendador executado: ${json.publishedStudiesCount} publicado(s), ${json.sentNewslettersCount} newsletter(s).`);
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      onNotify(json.error || 'Erro ao executar o agendador.');
+      return;
+    }
+    onNotify(`Agendador executado: ${json.publishedStudiesCount ?? 0} publicado(s), ${json.sentNewslettersCount ?? 0} newsletter(s).`);
     load();
   };
 
@@ -570,6 +552,7 @@ export function AdminMediaView({ onNotify }: NotifyProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [items, setItems] = useState<Array<{ id: number; url: string; filename: string; altText: string; folder: string; sizeBytes: number; width: number; height: number; storageProvider: string }>>([]);
   const [gcsConfigured, setGcsConfigured] = useState(false);
+  const [uploadBlockedInProd, setUploadBlockedInProd] = useState(false);
   const [folder, setFolder] = useState('artigos');
   const [altText, setAltText] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -580,7 +563,9 @@ export function AdminMediaView({ onNotify }: NotifyProps) {
       .then((d) => {
         setItems(d.items || []);
         setGcsConfigured(Boolean(d.storageStatus?.configured));
-      });
+        setUploadBlockedInProd(Boolean(d.storageStatus?.productionLocalUploadBlocked));
+      })
+      .catch(() => onNotify('Não foi possível carregar a biblioteca de mídia.'));
   };
 
   useEffect(() => {
@@ -608,7 +593,12 @@ export function AdminMediaView({ onNotify }: NotifyProps) {
   };
 
   const handleDelete = async (id: number) => {
-    await authFetch(`/api/admin/media/${id}`, { method: 'DELETE' });
+    const res = await authFetch(`/api/admin/media/${id}`, { method: 'DELETE' });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      onNotify(json.error || 'Não foi possível remover o arquivo.');
+      return;
+    }
     onNotify('Arquivo removido.');
     load();
   };
@@ -623,7 +613,10 @@ export function AdminMediaView({ onNotify }: NotifyProps) {
 
       {!gcsConfigured && (
         <div className="p-4 rounded-md border border-[#DFD7C4] bg-[#F4EFE4] dark:bg-[#1B231E] text-xs text-[#65765D] dark:text-[#C4BCA8]">
-          <strong>Armazenamento em nuvem pendente:</strong> defina <code className="font-mono">GCS_BUCKET_NAME</code> (Google Cloud Storage) para persistência definitiva entre implantações. No momento, os uploads são comprimidos em WebP em área de preview local.
+          <strong>Armazenamento permanente pendente:</strong> crie o bucket <code className="font-mono">raizes-na-palavra-media</code> no Google Cloud Storage e defina <code className="font-mono">GCS_MEDIA_BUCKET_NAME</code> no Cloud Run.
+          {uploadBlockedInProd
+            ? ' Em produção, o envio está bloqueado para evitar perda de imagens após reinicialização do contêiner.'
+            : ' Em ambiente de desenvolvimento, os uploads são salvos temporariamente em preview local.'}
         </div>
       )}
 
@@ -644,14 +637,14 @@ export function AdminMediaView({ onNotify }: NotifyProps) {
         <div className="sm:col-span-3">
           <button
             type="button"
-            disabled={uploading}
+            disabled={uploading || uploadBlockedInProd}
             onClick={() => inputRef.current?.click()}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-md bg-[#293D31] text-[#FAF7F0] dark:bg-[#B49A65] dark:text-[#18211B] cursor-pointer"
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-md bg-[#293D31] text-[#FAF7F0] dark:bg-[#B49A65] dark:text-[#18211B] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Upload className="w-3.5 h-3.5" />
             {uploading ? 'Otimizando...' : 'Enviar imagem'}
           </button>
-          <input ref={inputRef} type="file" accept="image/*" className="sr-only" onChange={(e) => { if (e.target.files?.[0]) handleUpload(e.target.files[0]); e.target.value = ''; }} />
+          <input ref={inputRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" className="sr-only" onChange={(e) => { if (e.target.files?.[0]) handleUpload(e.target.files[0]); e.target.value = ''; }} />
         </div>
       </div>
 
@@ -709,6 +702,11 @@ export function AdminSubscribersView({ onNotify }: NotifyProps) {
 
   const exportCsv = async () => {
     const res = await authFetch('/api/admin/subscribers/export.csv');
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      onNotify(json.error || 'Não foi possível exportar o CSV.');
+      return;
+    }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -719,13 +717,23 @@ export function AdminSubscribersView({ onNotify }: NotifyProps) {
   };
 
   const unsubscribe = async (id: number) => {
-    await authFetch(`/api/admin/subscribers/${id}/unsubscribe`, { method: 'POST' });
+    const res = await authFetch(`/api/admin/subscribers/${id}/unsubscribe`, { method: 'POST' });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      onNotify(json.error || 'Não foi possível descadastrar o assinante.');
+      return;
+    }
     onNotify('Assinante descadastrado.');
     load();
   };
 
   const remove = async (id: number) => {
-    await authFetch(`/api/admin/subscribers/${id}`, { method: 'DELETE' });
+    const res = await authFetch(`/api/admin/subscribers/${id}`, { method: 'DELETE' });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      onNotify(json.error || 'Não foi possível excluir o registro.');
+      return;
+    }
     onNotify('Registro excluído conforme solicitação LGPD.');
     load();
   };
@@ -922,6 +930,11 @@ export function AdminNewslettersView({ onNotify }: NotifyProps) {
 /* ==================== SETTINGS, ADMINS, AUDIT LOGS & BACKUP ==================== */
 export function AdminSettingsView({ onNotify }: NotifyProps) {
   const [settings, setSettings] = useState<Record<string, string>>({});
+  const [integrations, setIntegrations] = useState<{
+    gcs: { configured: boolean; backupConfigured?: boolean; mediaBucketName?: string | null; backupBucketName?: string | null };
+    resend: { configured: boolean; hasSegmentId: boolean; hasWebhookSecret: boolean };
+    schedulerConfigured: boolean;
+  } | null>(null);
   const [admins, setAdmins] = useState<Array<{ id: number; email: string; name: string; role: string; active: boolean; revokedAt: string | null }>>([]);
   const [logs, setLogs] = useState<Array<{ id: number; adminEmail: string; action: string; entityType: string; createdAt: string }>>([]);
   const [requests, setRequests] = useState<Array<{ id: number; email: string; requestType: string; message: string; status: string; createdAt: string }>>([]);
@@ -929,7 +942,12 @@ export function AdminSettingsView({ onNotify }: NotifyProps) {
   const [newAdminName, setNewAdminName] = useState('');
 
   const load = () => {
-    authFetch('/api/admin/settings').then((r) => r.json()).then((d) => setSettings(d.settings || {}));
+    authFetch('/api/admin/settings')
+      .then((r) => r.json())
+      .then((d) => {
+        setSettings(d.settings || {});
+        setIntegrations(d.integrations || null);
+      });
     authFetch('/api/admin/admins').then((r) => r.json()).then((d) => setAdmins(d.items || []));
     authFetch('/api/admin/audit-logs').then((r) => r.json()).then((d) => setLogs(d.items || []));
     authFetch('/api/admin/data-requests').then((r) => r.json()).then((d) => setRequests(d.items || []));
@@ -941,7 +959,8 @@ export function AdminSettingsView({ onNotify }: NotifyProps) {
 
   const saveSettings = async () => {
     const res = await authFetch('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ settings }) });
-    onNotify(res.ok ? 'Configurações salvas com sucesso.' : 'Erro ao salvar configurações.');
+    const json = await res.json().catch(() => ({}));
+    onNotify(res.ok ? 'Configurações salvas com sucesso.' : json.error || 'Erro ao salvar configurações.');
   };
 
   const addAdmin = async () => {
@@ -950,17 +969,20 @@ export function AdminSettingsView({ onNotify }: NotifyProps) {
       method: 'POST',
       body: JSON.stringify({ email: newAdminEmail.trim(), name: newAdminName.trim(), role: 'editor' }),
     });
+    const json = await res.json().catch(() => ({}));
     if (res.ok) {
       setNewAdminEmail('');
       setNewAdminName('');
       onNotify('Administrador autorizado.');
       load();
+    } else {
+      onNotify(json.error || 'Não foi possível autorizar o administrador.');
     }
   };
 
   const toggleAdmin = async (id: number, active: boolean) => {
     const res = await authFetch(`/api/admin/admins/${id}`, { method: 'PATCH', body: JSON.stringify({ active }) });
-    const json = await res.json();
+    const json = await res.json().catch(() => ({}));
     if (!res.ok) onNotify(json.error || 'Não foi possível alterar.');
     else {
       onNotify(active ? 'Acesso reativado.' : 'Acesso revogado imediatamente.');
@@ -970,6 +992,11 @@ export function AdminSettingsView({ onNotify }: NotifyProps) {
 
   const exportArchive = async () => {
     const res = await authFetch('/api/admin/export/archive.json');
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      onNotify(json.error || 'Não foi possível exportar o acervo.');
+      return;
+    }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -980,7 +1007,12 @@ export function AdminSettingsView({ onNotify }: NotifyProps) {
   };
 
   const resolveRequest = async (id: number) => {
-    await authFetch(`/api/admin/data-requests/${id}/resolve`, { method: 'POST' });
+    const res = await authFetch(`/api/admin/data-requests/${id}/resolve`, { method: 'POST' });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      onNotify(json.error || 'Não foi possível concluir a solicitação.');
+      return;
+    }
     onNotify('Solicitação LGPD concluída.');
     load();
   };
@@ -1123,15 +1155,73 @@ export function AdminSettingsView({ onNotify }: NotifyProps) {
         </div>
       </section>
 
+      {/* Integrations Status (moved from Dashboard) */}
+      {integrations && (
+        <section className="p-5 rounded-md border border-[#DFD7C4] dark:border-[#2C3730] bg-[#FFFFFF] dark:bg-[#19211C] space-y-3 text-xs">
+          <div>
+            <h2 className="font-display text-2xl font-semibold text-[#293D31] dark:text-[#ECE7DA]">
+              Integrações externas
+            </h2>
+            <p className="text-[11px] text-[#776747] dark:text-[#AFA38A] mt-0.5">
+              Chaves e segredos são gerenciados somente no Google Secret Manager / Cloud Run (nunca no painel).
+            </p>
+          </div>
+          <div className="divide-y divide-[#EDE7D9] dark:divide-[#242F28] border-t border-[#E5DEC9] dark:border-[#242F28]">
+            {[
+              {
+                label: 'Imagens permanentes (GCS)',
+                detail: integrations.gcs.configured ? integrations.gcs.mediaBucketName || 'GCS_MEDIA_BUCKET_NAME ativo' : 'Configure GCS_MEDIA_BUCKET_NAME',
+                ok: integrations.gcs.configured,
+              },
+              {
+                label: 'Bucket privado de backups (GCS)',
+                detail: integrations.gcs.backupConfigured ? integrations.gcs.backupBucketName || 'GCS_BACKUP_BUCKET_NAME ativo' : 'Configure GCS_BACKUP_BUCKET_NAME',
+                ok: Boolean(integrations.gcs.backupConfigured),
+              },
+              {
+                label: 'Cloud Scheduler (15 min)',
+                detail: integrations.schedulerConfigured ? 'SCHEDULER_SECRET configurado' : 'Configure SCHEDULER_SECRET',
+                ok: integrations.schedulerConfigured,
+              },
+              {
+                label: 'Resend API e remetente',
+                detail: integrations.resend.configured ? 'RESEND_API_KEY e RESEND_FROM_EMAIL ativos' : 'Pendente do domínio próprio (RESEND_API_KEY e RESEND_FROM_EMAIL)',
+                ok: integrations.resend.configured,
+              },
+              {
+                label: 'Segmento Resend (Broadcasts)',
+                detail: integrations.resend.hasSegmentId ? 'RESEND_SEGMENT_ID ativo' : 'Pendente do domínio próprio (RESEND_SEGMENT_ID)',
+                ok: integrations.resend.hasSegmentId,
+              },
+              {
+                label: 'Webhook Resend / Svix',
+                detail: integrations.resend.hasWebhookSecret ? 'RESEND_WEBHOOK_SECRET ativo' : 'Pendente do domínio próprio (RESEND_WEBHOOK_SECRET)',
+                ok: integrations.resend.hasWebhookSecret,
+              },
+            ].map((item) => (
+              <div key={item.label} className="py-2.5 flex items-center justify-between gap-4">
+                <div>
+                  <p className="font-medium text-[#293D31] dark:text-[#ECE7DA]">{item.label}</p>
+                  <p className="text-[11px] text-[#776747] dark:text-[#AFA38A]">{item.detail}</p>
+                </div>
+                <span className={item.ok ? 'font-medium text-[#293D31] dark:text-[#C9B282]' : 'text-[#776747] dark:text-[#AFA38A]'}>
+                  {item.ok ? 'Ativa' : 'Pendente'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Operational Checklist */}
       <section className="p-5 rounded-md border border-[#DFD7C4] dark:border-[#2C3730] bg-[#F4EFE4] dark:bg-[#1B231E] text-xs space-y-2 leading-relaxed">
         <h2 className="font-display text-2xl font-semibold text-[#293D31] dark:text-[#ECE7DA]">
           Guia rápido de produção e backups
         </h2>
-        <p><strong>1. Domínio e DNS do Resend:</strong> configure registros <code>SPF</code>, <code>DKIM</code> e <code>DMARC</code> no seu domínio e defina <code>RESEND_API_KEY</code>, <code>RESEND_FROM_EMAIL</code>, <code>RESEND_SEGMENT_ID</code> e <code>RESEND_WEBHOOK_SECRET</code>.</p>
-        <p><strong>2. Armazenamento permanente:</strong> crie um bucket Google Cloud Storage (WebP com versionamento ativo para backup das imagens) e defina <code>GCS_BUCKET_NAME</code>.</p>
-        <p><strong>3. Agendamento persistente:</strong> crie um job no Google Cloud Scheduler a cada 5 minutos apontando para <code>POST /api/internal/scheduler/run</code> com cabeçalho <code>X-Scheduler-Secret</code> igual a <code>SCHEDULER_SECRET</code>.</p>
-        <p><strong>4. Backups (30 dias):</strong> ative backups automáticos diários no Cloud SQL (retenção 30 dias) ou rotina <code>pg_dump</code> para o bucket GCS + exportação JSON periódica acima.</p>
+        <p><strong>1. Domínio e DNS do Resend:</strong> quando registrar o domínio próprio, configure registros <code>SPF</code>, <code>DKIM</code> e <code>DMARC</code> no DNS e defina <code>RESEND_API_KEY</code>, <code>RESEND_FROM_EMAIL</code>, <code>RESEND_SEGMENT_ID</code> e <code>RESEND_WEBHOOK_SECRET</code> no Secret Manager / Cloud Run.</p>
+        <p><strong>2. Armazenamento permanente:</strong> crie o bucket público <code>raizes-na-palavra-media</code> e defina <code>GCS_MEDIA_BUCKET_NAME</code> no Cloud Run (imagens WebP permanentes).</p>
+        <p><strong>3. Agendamento persistente:</strong> crie um job no Google Cloud Scheduler a cada 15 minutos (<code>*/15 * * * *</code>, fuso <code>America/Sao_Paulo</code>) apontando para <code>POST /api/internal/scheduler/run</code> com cabeçalho <code>X-Scheduler-Secret</code> igual a <code>SCHEDULER_SECRET</code>.</p>
+        <p><strong>4. Backups (30 dias):</strong> ative backups automáticos diários no Cloud SQL (retenção 30 dias) e exportação diária para o bucket privado <code>raizes-na-palavra-backups</code> (<code>GCS_BACKUP_BUCKET_NAME</code>) + exportação JSON periódica acima.</p>
       </section>
     </div>
   );

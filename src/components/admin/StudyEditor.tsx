@@ -113,18 +113,35 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
   const [newTemplateName, setNewTemplateName] = useState('');
   const [newTemplateDesc, setNewTemplateDesc] = useState('');
   const [autosaveStatus, setAutosaveStatus] = useState('');
+  const [storageStatus, setStorageStatus] = useState<{ configured: boolean; productionLocalUploadBlocked: boolean }>({
+    configured: false,
+    productionLocalUploadBlocked: false,
+  });
   const coverInputRef = useRef<HTMLInputElement>(null);
   const reflInputRef = useRef<HTMLInputElement>(null);
+  const savingRef = useRef(false);
+  const statusRef = useRef<'rascunho' | 'agendado' | 'publicado' | 'arquivado'>('rascunho');
+
+  useEffect(() => {
+    statusRef.current = status;
+  }, [status]);
 
   useEffect(() => {
     Promise.all([
-      fetch('/api/public/books').then((r) => r.json()),
-      authFetch('/api/admin/templates').then((r) => r.json()),
+      fetch('/api/public/books').then((r) => (r.ok ? r.json() : null)) as Promise<{ books?: BibleBook[]; categories?: CategoryItem[] } | null>,
+      authFetch('/api/admin/templates').then((r) => (r.ok ? r.json() : null)) as Promise<{ templates?: StudyTemplateRow[] } | null>,
+      authFetch('/api/admin/media').then((r) => (r.ok ? r.json() : null)) as Promise<{ storageStatus?: { configured?: boolean; productionLocalUploadBlocked?: boolean } } | null>,
     ])
-      .then(([bData, tData]) => {
-        setBooks(bData.books || []);
-        setCategories(bData.categories || []);
-        setTemplates(tData.templates || []);
+      .then(([bData, tData, mData]) => {
+        setBooks(bData?.books || []);
+        setCategories(bData?.categories || []);
+        setTemplates(tData?.templates || []);
+        if (mData?.storageStatus) {
+          setStorageStatus({
+            configured: Boolean(mData.storageStatus.configured),
+            productionLocalUploadBlocked: Boolean(mData.storageStatus.productionLocalUploadBlocked),
+          });
+        }
       })
       .catch(() => undefined);
   }, []);
@@ -136,7 +153,11 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
     }
     setLoading(true);
     authFetch(`/api/admin/studies/${studyId}`)
-      .then((r) => r.json())
+      .then(async (r) => {
+        const json = await r.json();
+        if (!r.ok) throw new Error(json.error || 'Erro ao carregar estudo.');
+        return json;
+      })
       .then(({ study }) => {
         if (!study) return;
         setCurrentId(study.id);
@@ -165,6 +186,7 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
         setPublishDateSp(study.publishDateSp || getTodaySaoPaulo());
         setScheduledForSp(study.scheduledForUtc ? formatUtcToSaoPauloInput(study.scheduledForUtc) : `${getTodaySaoPaulo()}T06:00`);
         setStatus(study.status || 'rascunho');
+        statusRef.current = study.status || 'rascunho';
         setWasPublished(study.status === 'publicado');
         setIsDemo(Boolean(study.isDemo));
         setNewsletterMode(study.newsletterMode === 'full' ? 'full' : 'summary');
@@ -173,6 +195,9 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
         setInitialHtml(study.contentHtml || '');
         contentHtmlRef.current = study.contentHtml || '';
         contentJsonRef.current = study.contentJson || '{}';
+      })
+      .catch((err) => {
+        onNotify(err instanceof Error ? err.message : 'Não foi possível carregar o estudo.');
       })
       .finally(() => setLoading(false));
   }, [studyId]);
@@ -193,9 +218,7 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
       .split(/[,\s;]+/)
       .map((n) => parseInt(n, 10))
       .filter((n) => Number.isInteger(n) && n >= 1 && n <= 150);
-    if (bk && nums.length > 0 && !bibleReference) {
-      setBibleReference(formatBibleChaptersLabel(bk.name, nums));
-    } else if (bk && nums.length > 0) {
+    if (bk && nums.length > 0) {
       setBibleReference(formatBibleChaptersLabel(bk.name, nums));
     }
   };
@@ -247,10 +270,18 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
     targetStatus: 'rascunho' | 'agendado' | 'publicado' | 'arquivado',
     options?: { triggerNewsletterNow?: boolean; note?: string; silent?: boolean },
   ) => {
-    if (!title.trim()) {
-      onNotify('Informe o título do estudo antes de salvar.');
+    if (options?.silent && (savingRef.current || statusRef.current !== 'rascunho')) {
       return;
     }
+    if (!title.trim()) {
+      if (!options?.silent) onNotify('Informe o título do estudo antes de salvar.');
+      return;
+    }
+    if (targetStatus === 'agendado' && !scheduledForSp.trim()) {
+      onNotify('Informe a data e hora (horário de Brasília) para agendar a publicação.');
+      return;
+    }
+    savingRef.current = true;
     if (!options?.silent) setSaving(true);
     try {
       const payload = buildPayload(targetStatus, options);
@@ -266,6 +297,7 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
       setCurrentId(json.study.id);
       setSlug(json.study.slug);
       setStatus(json.study.status);
+      statusRef.current = json.study.status;
       if (json.study.status === 'publicado') setWasPublished(true);
       onSaved(json.study.id);
 
@@ -293,20 +325,25 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
     } catch (err) {
       if (!options?.silent) onNotify(err instanceof Error ? err.message : 'Erro ao salvar.');
     } finally {
+      savingRef.current = false;
       if (!options?.silent) setSaving(false);
     }
   };
 
-  // Light autosave every 30s for existing drafts
+  const persistRef = useRef(persist);
+  useEffect(() => {
+    persistRef.current = persist;
+  });
+
+  // Light autosave every 30s for existing drafts only (guarded by savingRef & statusRef)
   useEffect(() => {
     if (!currentId || status !== 'rascunho') return;
     const timer = setInterval(() => {
-      if (title.trim()) {
-        persist('rascunho', { note: 'Salvamento automático', silent: true });
+      if (!savingRef.current && statusRef.current === 'rascunho' && title.trim()) {
+        persistRef.current('rascunho', { note: 'Salvamento automático', silent: true });
       }
     }, 30_000);
     return () => clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentId, status, title]);
 
   const handleImageUpload = async (file: File, target: 'cover' | 'reflection') => {
@@ -337,6 +374,10 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
     }
     const res = await authFetch(`/api/admin/studies/${currentId}/revisions`);
     const json = await res.json();
+    if (!res.ok) {
+      onNotify(json.error || 'Erro ao carregar revisões.');
+      return;
+    }
     setRevisions(json.revisions || []);
     setRevisionsOpen(true);
   };
@@ -391,6 +432,8 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
     if (res.ok && json.study) {
       onNotify('Estudo duplicado como novo rascunho.');
       onSaved(json.study.id);
+    } else {
+      onNotify(json.error || 'Não foi possível duplicar o estudo.');
     }
   };
 
@@ -423,7 +466,9 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
         return;
       }
     }
-    setEmailPreviewHtml(`<div style="font-family:Georgia,serif;padding:24px;"><h2>${title}</h2><p>${excerpt}</p><p><em>Salve o rascunho para visualizar o template de e-mail completo.</em></p></div>`);
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    setEmailPreviewHtml(`<div style="font-family:Georgia,serif;padding:24px;"><h2>${esc(title)}</h2><p>${esc(excerpt)}</p><p><em>Salve o rascunho para visualizar o template de e-mail completo.</em></p></div>`);
   };
 
   // Initial choice modal for New Study: Blank vs Optional Editorial Template
@@ -902,6 +947,12 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
               Imagens
             </h2>
 
+            {storageStatus.productionLocalUploadBlocked && (
+              <div className="p-3 rounded border border-[#DFD7C4] dark:border-[#344037] bg-[#F4EFE4] dark:bg-[#1B231E] text-[11px] text-[#65765D] dark:text-[#C4BCA8] leading-relaxed">
+                <strong>Upload direto pendente:</strong> configure o bucket <code className="font-mono">raizes-na-palavra-media</code> e a variável <code className="font-mono">GCS_MEDIA_BUCKET_NAME</code> no Cloud Run para enviar arquivos do dispositivo sem risco de perda. Enquanto isso, você pode colar uma URL <code className="font-mono">https://</code> ou <code className="font-mono">/images/...</code> abaixo.
+              </div>
+            )}
+
             <div>
               <label className="block text-[11px] text-[#776747] mb-1">Imagem de capa</label>
               {coverImageUrl && (
@@ -909,20 +960,28 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
               )}
               <button
                 type="button"
+                disabled={storageStatus.productionLocalUploadBlocked}
                 onClick={() => coverInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded border border-[#D8CEB6] dark:border-[#344037] cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded border border-[#D8CEB6] dark:border-[#344037] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Upload className="w-3.5 h-3.5" /> Enviar capa
               </button>
               <input
                 ref={coverInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png,image/webp,image/gif,image/avif"
                 className="sr-only"
                 onChange={(e) => {
                   if (e.target.files?.[0]) handleImageUpload(e.target.files[0], 'cover');
                   e.target.value = '';
                 }}
+              />
+              <input
+                type="text"
+                placeholder="Ou cole a URL da imagem (https://... ou /images/...)"
+                value={coverImageUrl}
+                onChange={(e) => setCoverImageUrl(e.target.value)}
+                className="mt-2 w-full px-2.5 py-1.5 text-xs rounded border border-[#D8CEB6] dark:border-[#344037] bg-[#FAF7F0] dark:bg-[#141916]"
               />
               <input
                 type="text"
@@ -940,20 +999,28 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
               )}
               <button
                 type="button"
+                disabled={storageStatus.productionLocalUploadBlocked}
                 onClick={() => reflInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded border border-[#D8CEB6] dark:border-[#344037] cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded border border-[#D8CEB6] dark:border-[#344037] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Upload className="w-3.5 h-3.5" /> Enviar reflexão
               </button>
               <input
                 ref={reflInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png,image/webp,image/gif,image/avif"
                 className="sr-only"
                 onChange={(e) => {
                   if (e.target.files?.[0]) handleImageUpload(e.target.files[0], 'reflection');
                   e.target.value = '';
                 }}
+              />
+              <input
+                type="text"
+                placeholder="Ou cole a URL da imagem (https://... ou /images/...)"
+                value={reflectionImageUrl}
+                onChange={(e) => setReflectionImageUrl(e.target.value)}
+                className="mt-2 w-full px-2.5 py-1.5 text-xs rounded border border-[#D8CEB6] dark:border-[#344037] bg-[#FAF7F0] dark:bg-[#141916]"
               />
               <input
                 type="text"

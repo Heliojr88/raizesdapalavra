@@ -338,6 +338,10 @@ adminRouter.post('/studies', async (req: AuthRequest, res: Response) => {
   const readingTime = data.readingTimeMinutes || estimateReadingTimeMinutes(words);
   const uniqueSlug = await ensureUniqueSlug(data.slug || `${data.bibleReference} ${data.title}`);
   const scheduledUtc = data.status === 'agendado' && data.scheduledForSp ? saoPauloLocalToUtc(data.scheduledForSp) : null;
+  if (data.status === 'agendado' && !scheduledUtc) {
+    res.status(400).json({ error: 'Informe data e hora válidas (fuso de Brasília) para agendar a publicação.' });
+    return;
+  }
   const publishDateSp =
     data.publishDateSp && /^\d{4}-\d{2}-\d{2}$/.test(data.publishDateSp)
       ? data.publishDateSp
@@ -465,7 +469,20 @@ adminRouter.put('/studies/:id', async (req: AuthRequest, res: Response) => {
     const words = countWordsFromHtml(cleanHtml);
     const readingTime = data.readingTimeMinutes || estimateReadingTimeMinutes(words);
     const uniqueSlug = await ensureUniqueSlug(data.slug || existing.slug, existing.id);
-    const scheduledUtc = data.status === 'agendado' && data.scheduledForSp ? saoPauloLocalToUtc(data.scheduledForSp) : existing.scheduledForUtc;
+    let scheduledUtc = existing.scheduledForUtc;
+    if (data.status === 'agendado') {
+      if (data.scheduledForSp) {
+        const parsedSchedule = saoPauloLocalToUtc(data.scheduledForSp);
+        if (!parsedSchedule) {
+          res.status(400).json({ error: 'Data ou hora de agendamento inválida. Use o fuso de Brasília.' });
+          return;
+        }
+        scheduledUtc = parsedSchedule;
+      } else if (!scheduledUtc) {
+        res.status(400).json({ error: 'Informe data e hora válidas (fuso de Brasília) para agendar a publicação.' });
+        return;
+      }
+    }
     const publishDateSp =
       data.publishDateSp && /^\d{4}-\d{2}-\d{2}$/.test(data.publishDateSp)
         ? data.publishDateSp
@@ -998,7 +1015,26 @@ adminRouter.get('/media', async (_req: AuthRequest, res: Response) => {
   });
 });
 
-adminRouter.post('/media/upload', upload.single('file'), async (req: AuthRequest, res: Response) => {
+adminRouter.post(
+  '/media/upload',
+  (req: AuthRequest, res: Response, next) => {
+    upload.single('file')(req, res, (err: unknown) => {
+      if (err) {
+        if (err instanceof multer.MulterError) {
+          if (err.code === 'LIMIT_FILE_SIZE') {
+            res.status(400).json({ error: 'A imagem excede o limite máximo de 10 MB.' });
+            return;
+          }
+          res.status(400).json({ error: `Falha no envio do arquivo: ${err.message}` });
+          return;
+        }
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Arquivo inválido.' });
+        return;
+      }
+      next();
+    });
+  },
+  async (req: AuthRequest, res: Response) => {
   try {
     if (!req.file) {
       res.status(400).json({ error: 'Selecione uma imagem para enviar.' });

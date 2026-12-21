@@ -77,6 +77,7 @@ export function RichTextEditor({
   const [mediaAlt, setMediaAlt] = useState('');
   const [libraryItems, setLibraryItems] = useState<MediaOption[]>([]);
   const [gallerySelection, setGallerySelection] = useState<string[]>([]);
+  const [uploadBlockedInProd, setUploadBlockedInProd] = useState(false);
 
   const editor = useEditor({
     extensions: [
@@ -130,6 +131,7 @@ export function RichTextEditor({
       const res = await authFetch('/api/admin/media');
       const json = await res.json();
       setLibraryItems(json.items || []);
+      setUploadBlockedInProd(Boolean(json.storageStatus?.productionLocalUploadBlocked));
     } catch {
       setLibraryItems([]);
     }
@@ -317,6 +319,7 @@ export function RichTextEditor({
           type="button"
           onClick={() => {
             setMediaAlt('');
+            setMediaUrl('');
             loadLibrary();
             setModal('image');
           }}
@@ -491,9 +494,17 @@ export function RichTextEditor({
               <button
                 type="button"
                 onClick={() => {
-                  if (linkUrl.trim()) {
-                    editor.chain().focus().extendMarkRange('link').setLink({ href: linkUrl.trim() }).run();
+                  const clean = linkUrl.trim();
+                  if (!clean) {
+                    editor.chain().focus().unsetLink().run();
+                    setModal(null);
+                    return;
                   }
+                  if (!/^(https?:\/\/|mailto:|\/|#)/i.test(clean)) {
+                    onNotify?.('Informe um link válido começando com https://, http://, mailto: ou /.');
+                    return;
+                  }
+                  editor.chain().focus().extendMarkRange('link').setLink({ href: clean }).run();
                   setModal(null);
                 }}
                 className="px-4 py-1.5 text-xs font-medium rounded-md bg-[#293D31] text-[#FAF7F0] dark:bg-[#B49A65] dark:text-[#18211B] cursor-pointer"
@@ -525,9 +536,12 @@ export function RichTextEditor({
               <button
                 type="button"
                 onClick={() => {
-                  if (mediaUrl.trim()) {
-                    editor.commands.setYoutubeVideo({ src: mediaUrl.trim() });
+                  const clean = mediaUrl.trim();
+                  if (!/^https?:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//i.test(clean)) {
+                    onNotify?.('Cole um link válido do YouTube (youtube.com ou youtu.be).');
+                    return;
                   }
+                  editor.commands.setYoutubeVideo({ src: clean });
                   setModal(null);
                 }}
                 className="px-4 py-1.5 text-xs font-medium rounded-md bg-[#293D31] text-[#FAF7F0] dark:bg-[#B49A65] dark:text-[#18211B] cursor-pointer"
@@ -586,6 +600,11 @@ export function RichTextEditor({
             </div>
 
             <div className="space-y-3 pb-5 border-b border-[#E5DEC9] dark:border-[#242F28]">
+              {uploadBlockedInProd && (
+                <div className="p-3 rounded border border-[#DFD7C4] dark:border-[#344037] bg-[#F4EFE4] dark:bg-[#1B231E] text-[11px] text-[#65765D] dark:text-[#C4BCA8]">
+                  <strong>Upload direto pendente:</strong> configure o bucket <code className="font-mono">raizes-na-palavra-media</code> e <code className="font-mono">GCS_MEDIA_BUCKET_NAME</code> no Cloud Run. Enquanto isso, insira a URL <code className="font-mono">https://</code> ou <code className="font-mono">/images/...</code> abaixo.
+                </div>
+              )}
               <label className="block text-xs font-medium text-[#776747]">Texto alternativo (acessibilidade e SEO)</label>
               <input
                 type="text"
@@ -594,15 +613,42 @@ export function RichTextEditor({
                 onChange={(e) => setMediaAlt(e.target.value)}
                 className="w-full px-3 py-2 text-sm rounded-md border border-[#D8CEB6] dark:border-[#344037] bg-[#FAF7F0] dark:bg-[#141916]"
               />
-              <button
-                type="button"
-                disabled={uploading}
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md bg-[#293D31] text-[#FAF7F0] dark:bg-[#B49A65] dark:text-[#18211B] cursor-pointer"
-              >
-                <Upload className="w-4 h-4" />
-                {uploading ? 'Otimizando em WebP...' : 'Enviar do computador / celular'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={uploading || uploadBlockedInProd}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md bg-[#293D31] text-[#FAF7F0] dark:bg-[#B49A65] dark:text-[#18211B] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Upload className="w-4 h-4" />
+                  {uploading ? 'Otimizando em WebP...' : 'Enviar do computador / celular'}
+                </button>
+              </div>
+              <div className="pt-2 flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  placeholder="Ou cole a URL da imagem (https://... ou /images/...)"
+                  value={mediaUrl}
+                  onChange={(e) => setMediaUrl(e.target.value)}
+                  className="flex-1 px-3 py-2 text-xs rounded-md border border-[#D8CEB6] dark:border-[#344037] bg-[#FAF7F0] dark:bg-[#141916]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const clean = mediaUrl.trim();
+                    if (!/^(https?:\/\/|\/images\/|\/media-preview\/)/i.test(clean)) {
+                      onNotify?.('Informe uma URL válida começando com https://, http:// ou /images/.');
+                      return;
+                    }
+                    editor.chain().focus().setImage({ src: clean, alt: mediaAlt.trim() || 'Imagem editorial' }).run();
+                    setMediaUrl('');
+                    setModal(null);
+                  }}
+                  className="px-4 py-2 text-xs font-medium rounded-md border border-[#293D31] text-[#293D31] dark:border-[#C9B282] dark:text-[#C9B282] cursor-pointer"
+                >
+                  Inserir URL
+                </button>
+              </div>
             </div>
 
             {libraryItems.length > 0 && (
@@ -640,12 +686,18 @@ export function RichTextEditor({
               <button type="button" onClick={() => setModal(null)} className="p-1 cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
 
+            {uploadBlockedInProd && (
+              <div className="mb-3 p-3 rounded border border-[#DFD7C4] dark:border-[#344037] bg-[#F4EFE4] dark:bg-[#1B231E] text-[11px] text-[#65765D] dark:text-[#C4BCA8]">
+                <strong>Upload direto pendente:</strong> configure o bucket <code className="font-mono">raizes-na-palavra-media</code> e <code className="font-mono">GCS_MEDIA_BUCKET_NAME</code> no Cloud Run antes de enviar novas imagens.
+              </div>
+            )}
+
             <div className="flex items-center justify-between pb-4 border-b border-[#E5DEC9] dark:border-[#242F28]">
               <button
                 type="button"
-                disabled={uploading}
+                disabled={uploading || uploadBlockedInProd}
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md border border-[#293D31] text-[#293D31] dark:border-[#C9B282] dark:text-[#C9B282] cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md border border-[#293D31] text-[#293D31] dark:border-[#C9B282] dark:text-[#C9B282] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Upload className="w-4 h-4" />
                 {uploading ? 'Enviando...' : 'Adicionar imagem à galeria'}
