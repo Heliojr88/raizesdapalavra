@@ -44,6 +44,14 @@ import {
 } from 'lucide-react';
 import { EditorialBlock, EditorialGallery, SpotifyEmbed, toSpotifyEmbedUrl } from './tiptap-extensions.ts';
 import { authFetch } from '../../lib/firebase.ts';
+import { sanitizePreviewHtml } from '../../lib/sanitizeClient.ts';
+import {
+  containsBase64Image,
+  dataUrlToImageFile,
+  normalizeImageMime,
+  uploadImageWithProgress,
+  validateAndOptimizeImageFile,
+} from '../../lib/imageUpload.ts';
 
 interface RichTextEditorProps {
   initialHtml: string;
@@ -51,6 +59,7 @@ interface RichTextEditorProps {
   distractionFree?: boolean;
   onToggleDistractionFree?: () => void;
   onNotify?: (msg: string) => void;
+  onUploadingChange?: (uploading: boolean) => void;
 }
 
 interface MediaOption {
@@ -60,15 +69,45 @@ interface MediaOption {
   filename: string;
 }
 
+interface UploadProgressState {
+  active: boolean;
+  percent: number;
+  label: string;
+}
+
 export function RichTextEditor({
   initialHtml,
   onChange,
   distractionFree = false,
   onToggleDistractionFree,
   onNotify,
+  onUploadingChange,
 }: RichTextEditorProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressState>({ active: false, percent: 0, label: '' });
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const dragCounterRef = useRef(0);
+  const activeUploadsRef = useRef(0);
+  const pasteHandlerRef = useRef<(view: unknown, event: ClipboardEvent) => boolean>(() => false);
+  const dropHandlerRef = useRef<(view: unknown, event: DragEvent) => boolean>(() => false);
+
+  const beginUpload = (label: string) => {
+    activeUploadsRef.current += 1;
+    setUploading(true);
+    setUploadProgress({ active: true, percent: 1, label });
+    onUploadingChange?.(true);
+  };
+
+  const endUpload = () => {
+    activeUploadsRef.current = Math.max(0, activeUploadsRef.current - 1);
+    if (activeUploadsRef.current === 0) {
+      setUploading(false);
+      setUploadProgress({ active: false, percent: 0, label: '' });
+      onUploadingChange?.(false);
+    }
+  };
 
   // Dialog states (no native prompt/alert!)
   const [modal, setModal] = useState<null | 'link' | 'youtube' | 'spotify' | 'image' | 'gallery'>(null);
@@ -108,6 +147,40 @@ export function RichTextEditor({
       attributes: {
         class: 'editorial-prose text-[17px] px-5 sm:px-8 py-6 focus:outline-none',
       },
+      handlePaste: (view, event) => pasteHandlerRef.current(view, event),
+      handleDrop: (view, event) => dropHandlerRef.current(view, event),
+      handleDOMEvents: {
+        dragenter: (_view, event) => {
+          const types = Array.from(event.dataTransfer?.types || []);
+          if (types.includes('Files')) {
+            dragCounterRef.current += 1;
+            setDragActive(true);
+          }
+          return false;
+        },
+        dragover: (_view, event) => {
+          const types = Array.from(event.dataTransfer?.types || []);
+          if (types.includes('Files')) {
+            event.preventDefault();
+            if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+            setDragActive(true);
+            return true;
+          }
+          return false;
+        },
+        dragleave: () => {
+          dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+          if (dragCounterRef.current === 0) {
+            setDragActive(false);
+          }
+          return false;
+        },
+        drop: () => {
+          dragCounterRef.current = 0;
+          setDragActive(false);
+          return false;
+        },
+      },
     },
     onUpdate: ({ editor: ed }) => {
       const html = ed.getHTML();
@@ -137,17 +210,268 @@ export function RichTextEditor({
     }
   };
 
-  const handleDirectUpload = async (file: File, targetModal: 'image' | 'gallery') => {
-    setUploading(true);
-    try {
-      const fd = new FormData();
-      fd.append('file', file);
-      fd.append('folder', targetModal === 'gallery' ? 'galerias' : 'artigos');
-      fd.append('altText', mediaAlt || file.name.replace(/\.[^.]+$/, ''));
+  const uploadFilesIntoEditor = async (files: File[], insertPos: number | null) => {
+    if (!editor || files.length === 0) return;
 
-      const res = await authFetch('/api/admin/media/upload', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Falha no envio');
+    const total = files.length;
+    let cursorPos = insertPos ?? editor.state.selection.from;
+    let successCount = 0;
+    const errors: string[] = [];
+
+    setUploadError(null);
+    beginUpload(total === 1 ? 'Validando imagem...' : `Enviando ${total} imagens...`);
+    try {
+      for (let i = 0; i < total; i++) {
+        const rawFile = files[i];
+        const stepLabel = total === 1 ? 'Enviando imagem...' : `Enviando imagem ${i + 1} de ${total}...`;
+        setUploadProgress({ active: true, percent: Math.round((i / total) * 100), label: `Validando ${rawFile.name || 'imagem'}...` });
+
+        try {
+          const optimized = await validateAndOptimizeImageFile(rawFile);
+          const alt = (rawFile.name || 'Imagem do estudo').replace(/\.[^.]+$/, '') || 'Imagem do estudo';
+
+          const data = await uploadImageWithProgress(optimized, {
+            folder: 'posts',
+            altText: alt,
+            onProgress: (pct) => {
+              const overall = Math.min(99, Math.round(((i + pct / 100) / total) * 100));
+              setUploadProgress({ active: true, percent: overall, label: `${stepLabel} ${overall}%` });
+            },
+          });
+
+          const safePos = Math.max(0, Math.min(cursorPos, editor.state.doc.content.size));
+          editor
+            .chain()
+            .focus()
+            .insertContentAt(safePos, {
+              type: 'image',
+              attrs: {
+                src: data.asset.url,
+                alt: data.asset.altText || alt,
+              },
+            })
+            .run();
+          cursorPos = editor.state.selection.to;
+          successCount += 1;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err || 'Falha desconhecida ao enviar imagem.');
+          console.error('[RichTextEditor] Falha ao enviar imagem:', {
+            index: i + 1,
+            name: rawFile.name,
+            type: rawFile.type,
+            size: rawFile.size,
+            err,
+          });
+          errors.push(message);
+        }
+      }
+
+      if (errors.length > 0) {
+        const extra = errors.length > 1 ? ` (+${errors.length - 1} erro(s) — veja o console)` : '';
+        const summary =
+          successCount > 0
+            ? `${successCount} imagem(ns) enviada(s); ${errors.length} falhou: ${errors[0]}${extra}`
+            : `Falha ao enviar imagem: ${errors[0]}${extra}`;
+        setUploadError(summary);
+        onNotify?.(summary);
+      } else if (successCount > 0) {
+        onNotify?.(
+          successCount === 1
+            ? 'Imagem enviada e inserida no estudo.'
+            : `${successCount} imagens enviadas e inseridas no estudo.`,
+        );
+      }
+    } finally {
+      endUpload();
+    }
+  };
+
+  const handlePastedHtmlWithBase64 = async (html: string, insertPos: number) => {
+    if (!editor) return;
+
+    setUploadError(null);
+    beginUpload('Analisando imagem colada...');
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(html, 'text/html');
+      const embeddedImgs = Array.from(doc.querySelectorAll('img')).filter((img) =>
+        containsBase64Image(img.getAttribute('src') || ''),
+      );
+
+      if (embeddedImgs.length === 0) return;
+
+      const total = embeddedImgs.length;
+      let uploadedCount = 0;
+      let removedCount = 0;
+      const errors: string[] = [];
+
+      setUploadProgress({
+        active: true,
+        percent: 1,
+        label: total === 1 ? 'Enviando imagem colada...' : `Enviando ${total} imagens coladas...`,
+      });
+
+      for (let i = 0; i < total; i++) {
+        const imgEl = embeddedImgs[i];
+        const src = imgEl.getAttribute('src') || '';
+        const alt = (imgEl.getAttribute('alt') || 'Imagem colada').trim();
+        const stepLabel = total === 1 ? 'Enviando imagem colada...' : `Enviando imagem ${i + 1} de ${total}...`;
+
+        try {
+          const rawFile = dataUrlToImageFile(src, i + 1);
+          const optimized = await validateAndOptimizeImageFile(rawFile);
+          const data = await uploadImageWithProgress(optimized, {
+            folder: 'posts',
+            altText: alt,
+            onProgress: (pct) => {
+              const overall = Math.min(99, Math.round(((i + pct / 100) / total) * 100));
+              setUploadProgress({ active: true, percent: overall, label: `${stepLabel} ${overall}%` });
+            },
+          });
+
+          imgEl.setAttribute('src', data.asset.url);
+          imgEl.setAttribute('alt', data.asset.altText || alt);
+          imgEl.setAttribute('loading', 'lazy');
+          uploadedCount += 1;
+        } catch (err) {
+          imgEl.remove();
+          removedCount += 1;
+          const message = err instanceof Error ? err.message : String(err || 'Falha desconhecida ao processar imagem colada.');
+          console.error('[RichTextEditor] Falha ao enviar imagem colada (HTML Base64):', {
+            index: i + 1,
+            srcPrefix: src.slice(0, 64),
+            srcLength: src.length,
+            alt,
+            err,
+          });
+          errors.push(message);
+        }
+      }
+
+      const safeHtml = sanitizePreviewHtml(doc.body.innerHTML);
+      if (safeHtml.trim()) {
+        const safePos = Math.max(0, Math.min(insertPos, editor.state.doc.content.size));
+        editor.chain().focus().insertContentAt(safePos, safeHtml).run();
+      }
+
+      if (errors.length > 0) {
+        const extra = errors.length > 1 ? ` (+${errors.length - 1} erro(s) — veja o console)` : '';
+        const summary =
+          uploadedCount > 0
+            ? `${uploadedCount} imagem(ns) enviada(s); ${removedCount} falhou (Base64 descartado): ${errors[0]}${extra}`
+            : `Falha ao enviar imagem colada (Base64 descartado): ${errors[0]}${extra}`;
+        setUploadError(summary);
+        onNotify?.(summary);
+      } else if (uploadedCount > 0) {
+        onNotify?.(
+          uploadedCount === 1
+            ? 'Imagem colada enviada e substituída por URL segura.'
+            : `${uploadedCount} imagens coladas enviadas e substituídas por URLs seguras.`,
+        );
+      }
+    } catch (outerErr) {
+      const msg = outerErr instanceof Error ? outerErr.message : String(outerErr || 'Erro inesperado ao colar HTML com imagem.');
+      console.error('[RichTextEditor] Erro inesperado ao processar HTML colado:', outerErr);
+      const summary = `Falha ao processar imagem colada: ${msg}`;
+      setUploadError(summary);
+      onNotify?.(summary);
+    } finally {
+      endUpload();
+    }
+  };
+
+  // Keep latest handlers in refs so TipTap editorProps never read stale closures
+  pasteHandlerRef.current = (view, event) => {
+    if (!editor || !event.clipboardData) return false;
+
+    const collectedFiles: File[] = [];
+    const seenKeys = new Set<string>();
+    const pushUnique = (f: File | null) => {
+      if (!f) return;
+      const key = `${f.name}|${f.size}|${f.type}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        collectedFiles.push(f);
+      }
+    };
+
+    for (const f of Array.from(event.clipboardData.files || [])) {
+      pushUnique(f);
+    }
+    for (const item of Array.from(event.clipboardData.items || [])) {
+      if (item.kind === 'file') {
+        pushUnique(item.getAsFile());
+      }
+    }
+
+    const imageFiles = collectedFiles.filter((f) => {
+      const normalized = normalizeImageMime(f.type, f.name);
+      return normalized.startsWith('image/') || f.name.toLowerCase().endsWith('.svg');
+    });
+
+    if (imageFiles.length > 0) {
+      event.preventDefault();
+      const selectionFrom = (view as { state: { selection: { from: number } } }).state.selection.from;
+      onNotify?.(
+        imageFiles.length === 1
+          ? 'Preparando envio da imagem colada...'
+          : `Preparando envio de ${imageFiles.length} imagens coladas...`,
+      );
+      void uploadFilesIntoEditor(imageFiles, selectionFrom);
+      return true;
+    }
+
+    const pastedHtml = event.clipboardData.getData('text/html');
+    if (pastedHtml && containsBase64Image(pastedHtml)) {
+      event.preventDefault();
+      const selectionFrom = (view as { state: { selection: { from: number } } }).state.selection.from;
+      onNotify?.('Detectamos imagem embutida no texto colado. Enviando para o armazenamento...');
+      void handlePastedHtmlWithBase64(pastedHtml, selectionFrom);
+      return true;
+    }
+
+    return false;
+  };
+
+  dropHandlerRef.current = (view, event) => {
+    if (!editor || !event.dataTransfer?.files || event.dataTransfer.files.length === 0) {
+      return false;
+    }
+
+    event.preventDefault();
+    dragCounterRef.current = 0;
+    setDragActive(false);
+
+    const files = Array.from(event.dataTransfer.files);
+    const pmView = view as {
+      posAtCoords: (coords: { left: number; top: number }) => { pos: number } | null;
+      state: { selection: { from: number } };
+    };
+    const coords = pmView.posAtCoords({ left: event.clientX, top: event.clientY });
+    const dropPos = coords?.pos ?? pmView.state.selection.from;
+
+    onNotify?.(
+      files.length === 1
+        ? 'Preparando envio da imagem...'
+        : `Preparando envio de ${files.length} arquivos...`,
+    );
+    void uploadFilesIntoEditor(files, dropPos);
+    return true;
+  };
+
+  const handleDirectUpload = async (file: File, targetModal: 'image' | 'gallery') => {
+    setUploadError(null);
+    beginUpload('Validando imagem...');
+    try {
+      const optimized = await validateAndOptimizeImageFile(file);
+      const alt = mediaAlt || file.name.replace(/\.[^.]+$/, '');
+      const data = await uploadImageWithProgress(optimized, {
+        folder: targetModal === 'gallery' ? 'galerias' : 'posts',
+        altText: alt,
+        onProgress: (pct) => {
+          setUploadProgress({ active: true, percent: pct, label: `Enviando imagem... ${pct}%` });
+        },
+      });
 
       if (targetModal === 'image') {
         editor?.chain().focus().setImage({ src: data.asset.url, alt: data.asset.altText || file.name }).run();
@@ -158,13 +482,24 @@ export function RichTextEditor({
       }
       onNotify?.(
         data.pendingGcs
-          ? 'Imagem otimizada em WebP (armazenamento local temporário — configure o bucket GCS para produção).'
-          : 'Imagem otimizada em WebP e salva na nuvem.',
+          ? 'Imagem enviada em preview local temporário (configure GCS em produção).'
+          : data.asset.mimeType === 'image/gif'
+            ? 'GIF animado enviado preservando todos os frames.'
+            : 'Imagem otimizada e salva na nuvem.',
       );
     } catch (err) {
-      onNotify?.(err instanceof Error ? err.message : 'Erro ao enviar imagem.');
+      const message = err instanceof Error ? err.message : String(err || 'Erro ao enviar imagem.');
+      console.error('[RichTextEditor] Falha no upload manual de imagem:', {
+        targetModal,
+        name: file.name,
+        type: file.type,
+        size: file.size,
+        err,
+      });
+      setUploadError(message);
+      onNotify?.(message);
     } finally {
-      setUploading(false);
+      endUpload();
     }
   };
 
@@ -433,8 +768,50 @@ export function RichTextEditor({
         )}
       </div>
 
+      {/* Upload progress bar (shown only during active inline or modal uploads) */}
+      {uploadProgress.active && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="px-4 py-2 border-b border-[#E5DEC9] dark:border-[#242F28] bg-[#F4EFE4] dark:bg-[#1B231E]"
+        >
+          <div className="flex items-center justify-between text-[11px] text-[#293D31] dark:text-[#ECE7DA] mb-1 tabular-nums">
+            <span className="truncate pr-3">{uploadProgress.label || 'Enviando imagem...'}</span>
+            <span>{uploadProgress.percent}%</span>
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-[#DFD7C4] dark:bg-[#2C3730] overflow-hidden">
+            <div
+              className="h-full bg-[#293D31] dark:bg-[#B49A65] transition-[width] duration-150"
+              style={{ width: `${uploadProgress.percent}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Persistent inline upload error banner so real diagnostics are never lost */}
+      {uploadError && (
+        <div
+          role="alert"
+          className="px-4 py-2.5 border-b border-[#E5B8B8] dark:border-[#6B3232] bg-[#FDF3F3] dark:bg-[#2B1919] flex items-start justify-between gap-3 text-xs text-[#7F1D1D] dark:text-[#FECACA]"
+        >
+          <span className="leading-relaxed break-words">{uploadError}</span>
+          <button
+            type="button"
+            onClick={() => setUploadError(null)}
+            title="Fechar aviso"
+            className="p-0.5 rounded hover:bg-black/10 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Scrollable Editor Surface */}
-      <div className={`flex-1 overflow-y-auto ${distractionFree ? 'max-w-3xl mx-auto w-full py-6' : ''}`}>
+      <div
+        className={`flex-1 overflow-y-auto transition-shadow ${
+          distractionFree ? 'max-w-3xl mx-auto w-full py-6' : ''
+        } ${dragActive ? 'ring-2 ring-inset ring-[#B49A65] bg-[#FAF7F0]/70 dark:bg-[#1B231E]/70' : ''}`}
+      >
         <EditorContent editor={editor} />
       </div>
 
@@ -446,7 +823,7 @@ export function RichTextEditor({
           <span>~{readingMinutes} min de leitura</span>
         </div>
         <span className="hidden sm:inline text-[11px]">
-          Dica: você pode colar textos formatados diretamente no editor.
+          Dica: cole (Ctrl+V) ou arraste imagens diretamente para o texto.
         </span>
       </div>
 

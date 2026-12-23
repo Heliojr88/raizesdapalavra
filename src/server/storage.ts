@@ -70,8 +70,8 @@ function validateMagicBytes(buffer: Buffer): string | null {
   return null;
 }
 
-function sanitizeFolder(folder: string): 'capas' | 'reflexoes' | 'artigos' | 'galerias' {
-  if (folder === 'capas' || folder === 'reflexoes' || folder === 'galerias') return folder;
+function sanitizeFolder(folder: string): 'capas' | 'reflexoes' | 'artigos' | 'galerias' | 'posts' {
+  if (folder === 'capas' || folder === 'reflexoes' || folder === 'galerias' || folder === 'posts') return folder;
   return 'artigos';
 }
 
@@ -84,15 +84,92 @@ export async function processAndStoreImage(
     throw new Error('O arquivo deve ter entre 1 byte e 10 MB.');
   }
 
+  const rawDeclared = (declaredMime || '').split(';')[0]?.trim().toLowerCase() || '';
+  if (rawDeclared === 'image/svg+xml' || rawDeclared.includes('svg')) {
+    throw new Error('Arquivos SVG não são permitidos por segurança. Envie JPG, PNG, WebP, GIF animado ou AVIF.');
+  }
+
+  const normalizedDeclared =
+    rawDeclared === 'image/jpg' || rawDeclared === 'image/pjpeg'
+      ? 'image/jpeg'
+      : rawDeclared === 'image/x-png'
+        ? 'image/png'
+        : rawDeclared;
+
   const detectedMime = validateMagicBytes(buffer);
-  if (!detectedMime || !ALLOWED_MIME_TYPES.has(detectedMime) || !ALLOWED_MIME_TYPES.has(declaredMime)) {
-    throw new Error('Formato de imagem inválido. Envie JPG, PNG, WebP, GIF ou AVIF.');
+  const declaredOk =
+    !normalizedDeclared ||
+    normalizedDeclared === 'application/octet-stream' ||
+    ALLOWED_MIME_TYPES.has(normalizedDeclared);
+
+  if (!detectedMime || !ALLOWED_MIME_TYPES.has(detectedMime) || !declaredOk) {
+    throw new Error(
+      `Formato de imagem inválido (declarado: "${rawDeclared || 'vazio'}", detectado: "${detectedMime || 'desconhecido'}"). Envie JPG, PNG, WebP, GIF ou AVIF.`,
+    );
   }
 
   const folder = sanitizeFolder(folderInput);
   const id = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+  const bucketName = getMediaBucketName();
 
-  // Convert and compress into responsive WebP variants
+  // Preserve animated GIFs intact (skip WebP conversion so no animation frames are lost)
+  if (detectedMime === 'image/gif') {
+    const meta = await sharp(buffer).metadata().catch(() => ({ width: 0, height: 0 }));
+    const gifKey = `${folder}/${id}.gif`;
+
+    if (bucketName) {
+      const storage = new Storage();
+      const bucket = storage.bucket(bucketName);
+      const baseUrl = (process.env['GCS_PUBLIC_BASE_URL']?.trim() || `https://storage.googleapis.com/${bucketName}`).replace(/\/+$/, '');
+
+      await bucket.file(gifKey).save(buffer, {
+        metadata: {
+          contentType: 'image/gif',
+          cacheControl: 'public, max-age=31536000, immutable',
+        },
+        resumable: false,
+      });
+
+      const gifUrl = `${baseUrl}/${gifKey}`;
+      return {
+        storageProvider: 'gcs',
+        storageKey: gifKey,
+        url: gifUrl,
+        responsiveUrls: { lg: gifUrl, md: gifUrl, sm: gifUrl },
+        mimeType: 'image/gif',
+        sizeBytes: buffer.length,
+        width: meta.width || 0,
+        height: meta.height || 0,
+      };
+    }
+
+    if (process.env['NODE_ENV'] === 'production') {
+      throw new Error(
+        'Armazenamento permanente não configurado em produção. Configure GCS_MEDIA_BUCKET_NAME (bucket raizes-na-palavra-media) antes de enviar imagens.',
+      );
+    }
+
+    const targetDir = path.resolve(LOCAL_PREVIEW_DIR, folder);
+    if (!targetDir.startsWith(LOCAL_PREVIEW_DIR + path.sep)) {
+      throw new Error('Diretório de mídia inválido.');
+    }
+    await fs.mkdir(targetDir, { recursive: true });
+    await fs.writeFile(path.resolve(LOCAL_PREVIEW_DIR, gifKey), buffer);
+
+    const previewUrl = `/media-preview/${gifKey}`;
+    return {
+      storageProvider: 'local-preview',
+      storageKey: gifKey,
+      url: previewUrl,
+      responsiveUrls: { lg: previewUrl, md: previewUrl, sm: previewUrl },
+      mimeType: 'image/gif',
+      sizeBytes: buffer.length,
+      width: meta.width || 0,
+      height: meta.height || 0,
+    };
+  }
+
+  // Convert and compress raster images into responsive WebP variants
   const largePipeline = sharp(buffer).rotate().resize({ width: 1600, withoutEnlargement: true }).webp({ quality: 82 });
   const { data: lgBuffer, info: lgInfo } = await largePipeline.toBuffer({ resolveWithObject: true });
 
@@ -103,7 +180,6 @@ export async function processAndStoreImage(
   const mdKey = `${folder}/${id}-md.webp`;
   const smKey = `${folder}/${id}-sm.webp`;
 
-  const bucketName = getMediaBucketName();
   if (bucketName) {
     const storage = new Storage();
     const bucket = storage.bucket(bucketName);

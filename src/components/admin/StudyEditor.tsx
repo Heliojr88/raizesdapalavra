@@ -23,6 +23,11 @@ import {
 } from 'lucide-react';
 import { RichTextEditor } from './RichTextEditor.tsx';
 import { authFetch } from '../../lib/firebase.ts';
+import {
+  containsBase64Image,
+  uploadImageWithProgress,
+  validateAndOptimizeImageFile,
+} from '../../lib/imageUpload.ts';
 import { sanitizePreviewHtml } from '../../lib/sanitizeClient.ts';
 import {
   estimateReadingTimeMinutes,
@@ -64,6 +69,7 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
   const [showTemplateChooser, setShowTemplateChooser] = useState(!studyId);
   const [loading, setLoading] = useState(Boolean(studyId));
   const [saving, setSaving] = useState(false);
+  const [inlineUploading, setInlineUploading] = useState(false);
   const [distractionFree, setDistractionFree] = useState(false);
   const [currentId, setCurrentId] = useState<number | null>(studyId);
 
@@ -120,11 +126,21 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
   const coverInputRef = useRef<HTMLInputElement>(null);
   const reflInputRef = useRef<HTMLInputElement>(null);
   const savingRef = useRef(false);
+  const inlineUploadingRef = useRef(false);
   const statusRef = useRef<'rascunho' | 'agendado' | 'publicado' | 'arquivado'>('rascunho');
 
   useEffect(() => {
     statusRef.current = status;
   }, [status]);
+
+  useEffect(() => {
+    inlineUploadingRef.current = inlineUploading;
+  }, [inlineUploading]);
+
+  const handleInlineUploadingChange = (uploading: boolean) => {
+    inlineUploadingRef.current = uploading;
+    setInlineUploading(uploading);
+  };
 
   useEffect(() => {
     Promise.all([
@@ -270,7 +286,23 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
     targetStatus: 'rascunho' | 'agendado' | 'publicado' | 'arquivado',
     options?: { triggerNewsletterNow?: boolean; note?: string; silent?: boolean },
   ) => {
-    if (options?.silent && (savingRef.current || statusRef.current !== 'rascunho')) {
+    if (options?.silent && (savingRef.current || inlineUploadingRef.current || statusRef.current !== 'rascunho')) {
+      return;
+    }
+    if (inlineUploadingRef.current) {
+      if (!options?.silent) onNotify('Aguarde a conclusão do envio das imagens antes de salvar.');
+      return;
+    }
+    if (
+      containsBase64Image(contentHtmlRef.current) ||
+      containsBase64Image(contentJsonRef.current) ||
+      containsBase64Image(coverImageUrl) ||
+      containsBase64Image(reflectionImageUrl) ||
+      containsBase64Image(ogImageUrl)
+    ) {
+      if (!options?.silent) {
+        onNotify('Não é permitido salvar imagens em Base64 (data:image/...). Remova ou aguarde o envio automático para o armazenamento.');
+      }
       return;
     }
     if (!title.trim()) {
@@ -335,11 +367,11 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
     persistRef.current = persist;
   });
 
-  // Light autosave every 30s for existing drafts only (guarded by savingRef & statusRef)
+  // Light autosave every 30s for existing drafts only (guarded by savingRef, inlineUploadingRef & statusRef)
   useEffect(() => {
     if (!currentId || status !== 'rascunho') return;
     const timer = setInterval(() => {
-      if (!savingRef.current && statusRef.current === 'rascunho' && title.trim()) {
+      if (!savingRef.current && !inlineUploadingRef.current && statusRef.current === 'rascunho' && title.trim()) {
         persistRef.current('rascunho', { note: 'Salvamento automático', silent: true });
       }
     }, 30_000);
@@ -348,20 +380,23 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
 
   const handleImageUpload = async (file: File, target: 'cover' | 'reflection') => {
     try {
-      const fd = new FormData();
-      fd.append('file', file);
-      fd.append('folder', target === 'cover' ? 'capas' : 'reflexoes');
-      fd.append('altText', target === 'cover' ? coverImageAlt || title : reflectionImageAlt || 'Reflexão diária');
-      const res = await authFetch('/api/admin/media/upload', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erro ao enviar imagem.');
+      const optimized = await validateAndOptimizeImageFile(file);
+      const data = await uploadImageWithProgress(optimized, {
+        folder: target === 'cover' ? 'capas' : 'reflexoes',
+        altText: target === 'cover' ? coverImageAlt || title : reflectionImageAlt || 'Reflexão diária',
+      });
       if (target === 'cover') {
         setCoverImageUrl(data.asset.url);
         if (!ogImageUrl) setOgImageUrl(data.asset.url);
       } else {
         setReflectionImageUrl(data.asset.url);
       }
-      onNotify(data.pendingGcs ? 'Imagem otimizada em WebP (preview local — configure GCS em produção).' : 'Imagem salva em WebP no Google Cloud Storage.');
+      const isGif = data.asset.mimeType === 'image/gif';
+      if (data.pendingGcs) {
+        onNotify(isGif ? 'GIF animado salvo (preview local — configure GCS em produção).' : 'Imagem otimizada em WebP (preview local — configure GCS em produção).');
+      } else {
+        onNotify(isGif ? 'GIF animado salvo no Google Cloud Storage.' : 'Imagem salva em WebP no Google Cloud Storage.');
+      }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Falha no envio da imagem.');
     }
@@ -402,6 +437,14 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
   const handleSaveAsTemplate = async () => {
     if (!newTemplateName.trim()) {
       onNotify('Informe um nome para o modelo.');
+      return;
+    }
+    if (inlineUploadingRef.current) {
+      onNotify('Aguarde a conclusão do envio das imagens antes de salvar o modelo.');
+      return;
+    }
+    if (containsBase64Image(contentHtmlRef.current) || containsBase64Image(contentJsonRef.current)) {
+      onNotify('Não é permitido salvar imagens em Base64 (data:image/...) no modelo. Remova ou aguarde o envio automático.');
       return;
     }
     const res = await authFetch('/api/admin/templates', {
@@ -622,9 +665,9 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
           </button>
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || inlineUploading}
             onClick={() => persist('rascunho', { note: 'Rascunho salvo manualmente' })}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md border border-[#293D31] text-[#293D31] dark:border-[#C9B282] dark:text-[#C9B282] cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md border border-[#293D31] text-[#293D31] dark:border-[#C9B282] dark:text-[#C9B282] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Save className="w-3.5 h-3.5" />
             Salvar rascunho
@@ -656,6 +699,7 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
             distractionFree={distractionFree}
             onToggleDistractionFree={() => setDistractionFree((v) => !v)}
             onNotify={onNotify}
+            onUploadingChange={handleInlineUploadingChange}
             onChange={({ html, json, wordCount: wc }) => {
               contentHtmlRef.current = html;
               contentJsonRef.current = json;
@@ -799,28 +843,32 @@ export function StudyEditor({ studyId, onBack, onSaved, onNotify }: StudyEditorP
             <div className="space-y-2 pt-2">
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || inlineUploading}
                 onClick={() => persist('agendado')}
-                className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 text-xs font-medium rounded-md border border-[#293D31] text-[#293D31] dark:border-[#C9B282] dark:text-[#C9B282] cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 text-xs font-medium rounded-md border border-[#293D31] text-[#293D31] dark:border-[#C9B282] dark:text-[#C9B282] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <CalendarClock className="w-3.5 h-3.5" />
                 Agendar publicação
               </button>
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || inlineUploading}
                 onClick={() => persist('publicado', { triggerNewsletterNow: false })}
-                className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 text-xs font-medium rounded-md bg-[#293D31] text-[#FAF7F0] hover:bg-[#1E2D24] dark:bg-[#B49A65] dark:text-[#18211B] cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 text-xs font-medium rounded-md bg-[#293D31] text-[#FAF7F0] hover:bg-[#1E2D24] dark:bg-[#B49A65] dark:text-[#18211B] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                {wasPublished ? 'Atualizar somente no site' : 'Publicar somente no site'}
+                {(saving || inlineUploading) && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {inlineUploading
+                  ? 'Enviando imagens...'
+                  : wasPublished
+                    ? 'Atualizar somente no site'
+                    : 'Publicar somente no site'}
               </button>
               {!wasPublished && !isDemo && (
                 <button
                   type="button"
-                  disabled={saving}
+                  disabled={saving || inlineUploading}
                   onClick={() => persist('publicado', { triggerNewsletterNow: true })}
-                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 text-xs font-medium rounded-md bg-[#B49A65] text-[#1D2B22] hover:bg-[#C4AB76] cursor-pointer"
+                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 text-xs font-medium rounded-md bg-[#B49A65] text-[#1D2B22] hover:bg-[#C4AB76] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Send className="w-3.5 h-3.5" />
                   Publicar e enviar newsletter

@@ -61,7 +61,8 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
 
   const notify = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 4500);
+    const isError = /falha|erro|inválid|não foi possível|não permitido|não autenticado|expirad|rejeitou|descartad/i.test(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), isError ? 8000 : 4500);
   };
 
   useEffect(() => {

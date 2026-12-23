@@ -109,6 +109,17 @@ const studyInputSchema = z.object({
   triggerNewsletterNow: z.boolean().optional().default(false),
 });
 
+const BASE64_IMAGE_PATTERN = /data\s*:\s*image\//i;
+function payloadHasBase64Image(data: z.infer<typeof studyInputSchema>): boolean {
+  return (
+    BASE64_IMAGE_PATTERN.test(data.contentHtml || '') ||
+    BASE64_IMAGE_PATTERN.test(data.contentJson || '') ||
+    BASE64_IMAGE_PATTERN.test(data.coverImageUrl || '') ||
+    BASE64_IMAGE_PATTERN.test(data.reflectionImageUrl || '') ||
+    BASE64_IMAGE_PATTERN.test(data.ogImageUrl || '')
+  );
+}
+
 async function syncStudyTags(studyId: number, tagNames: string[]) {
   await db.delete(studyTags).where(eq(studyTags.studyId, studyId));
   const cleanNames = [...new Set(tagNames.map((t) => t.trim()).filter(Boolean))];
@@ -329,6 +340,12 @@ adminRouter.post('/studies', async (req: AuthRequest, res: Response) => {
   }
 
   const data = parsed.data;
+  if (payloadHasBase64Image(data)) {
+    res.status(400).json({
+      error: 'Imagens em Base64 (data:image/...) não são permitidas. Aguarde o envio automático para o armazenamento antes de salvar.',
+    });
+    return;
+  }
   if ((data.triggerNewsletterNow || data.sendNewsletterOnPublish) && req.adminRecord!.role !== 'owner') {
     res.status(403).json({ error: 'Apenas o proprietário (owner) pode disparar ou agendar o envio de newsletters.' });
     return;
@@ -458,6 +475,12 @@ adminRouter.put('/studies/:id', async (req: AuthRequest, res: Response) => {
     }
 
     const data = parsed.data;
+    if (payloadHasBase64Image(data)) {
+      res.status(400).json({
+        error: 'Imagens em Base64 (data:image/...) não são permitidas. Aguarde o envio automático para o armazenamento antes de salvar.',
+      });
+      return;
+    }
     const enablingNewsletter =
       (data.triggerNewsletterNow && existing.status !== 'publicado') ||
       (data.sendNewsletterOnPublish && !existing.sendNewsletterOnPublish);
@@ -1059,7 +1082,7 @@ adminRouter.post(
         sizeBytes: stored.sizeBytes,
         width: stored.width,
         height: stored.height,
-        folder: folder === 'capas' || folder === 'reflexoes' || folder === 'galerias' ? folder : 'artigos',
+        folder: folder === 'capas' || folder === 'reflexoes' || folder === 'galerias' || folder === 'posts' ? folder : 'artigos',
         altText,
         caption,
         uploadedByEmail: req.adminRecord!.email,
@@ -1080,10 +1103,42 @@ adminRouter.post(
       pendingGcs: stored.storageProvider !== 'gcs',
     });
   } catch (err) {
-    console.error('Media upload error:', err);
-    const msg = err instanceof Error ? err.message : 'Erro ao processar imagem.';
-    const status = msg.includes('Armazenamento permanente não configurado') ? 503 : 400;
-    res.status(status).json({ error: msg });
+    const errCode =
+      typeof (err as { code?: unknown })?.code === 'number' || typeof (err as { code?: unknown })?.code === 'string'
+        ? String((err as { code?: unknown }).code)
+        : '';
+    console.error('Media upload error:', {
+      folder: req.body?.folder,
+      filename: req.file?.originalname,
+      mimetype: req.file?.mimetype,
+      size: req.file?.size,
+      code: errCode || undefined,
+      err,
+    });
+    const rawMsg = err instanceof Error ? err.message : 'Erro ao processar imagem.';
+    if (rawMsg.includes('Armazenamento permanente não configurado')) {
+      res.status(503).json({ error: rawMsg });
+      return;
+    }
+    const isGcsError =
+      Boolean(errCode) &&
+      (errCode === '403' ||
+        errCode === '404' ||
+        errCode === '401' ||
+        errCode === 'EACCES' ||
+        errCode === 'ENOTFOUND' ||
+        errCode === 'ETIMEDOUT' ||
+        rawMsg.toLowerCase().includes('storage') ||
+        rawMsg.toLowerCase().includes('bucket') ||
+        rawMsg.toLowerCase().includes('permission') ||
+        rawMsg.toLowerCase().includes('caller does not have'));
+    if (isGcsError) {
+      res.status(502).json({
+        error: `Falha no Google Cloud Storage (${errCode}): ${rawMsg}`,
+      });
+      return;
+    }
+    res.status(400).json({ error: rawMsg });
   }
 });
 
@@ -1101,7 +1156,7 @@ adminRouter.patch('/media/:id', async (req: AuthRequest, res: Response) => {
     .set({
       ...(altText !== undefined ? { altText } : {}),
       ...(caption !== undefined ? { caption } : {}),
-      ...(folder && ['capas', 'reflexoes', 'artigos', 'galerias'].includes(folder) ? { folder } : {}),
+      ...(folder && ['capas', 'reflexoes', 'artigos', 'galerias', 'posts'].includes(folder) ? { folder } : {}),
     })
     .where(eq(mediaAssets.id, id))
     .returning();

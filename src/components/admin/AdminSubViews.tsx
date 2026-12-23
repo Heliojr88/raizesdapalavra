@@ -624,6 +624,7 @@ export function AdminMediaView({ onNotify }: NotifyProps) {
         <div className="sm:col-span-3">
           <label className="block text-[11px] text-[#776747] mb-1">Pasta / coleção</label>
           <select value={folder} onChange={(e) => setFolder(e.target.value)} className="w-full px-3 py-2 text-xs rounded border border-[#D8CEB6] dark:border-[#344037] bg-[#FAF7F0] dark:bg-[#141916]">
+            <option value="posts">Posts</option>
             <option value="capas">Capas</option>
             <option value="reflexoes">Reflexões</option>
             <option value="artigos">Artigos</option>
